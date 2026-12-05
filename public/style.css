@@ -97,7 +97,16 @@ details[open].card > summary::after { content: "▴"; }
 .ingredient label { font-size: 13px; color: var(--muted); }
 .ingredient .row > label { flex: 1; margin: 0; }
 .ingredient button { color: var(--danger); }
-.list > li.ingredient { padding-block: 15px; }
+
+/* 재료 하나하나가 각자 카드가 아니라, 한 목록 안에 줄로 나와요. */
+#ingredient-list { background: var(--card); border-radius: 20px; box-shadow: var(--shadow); padding: 2px 20px; margin: 0 0 14px; }
+.list > li.ingredient {
+  display: flex; align-items: flex-start; gap: 12px;
+  background: none; box-shadow: none; border-radius: 0; margin: 0; padding: 14px 0;
+}
+.list > li.ingredient + li.ingredient { border-top: 1px solid var(--soft); }
+.list > li.ingredient > .ingredient-select { flex: 0 0 auto; width: 22px; height: 22px; min-height: 0; margin-top: 14px; accent-color: var(--accent); }
+.list > li.ingredient > details { flex: 1; min-width: 0; }
 
 .ingredient button.estimate { width: 100%; margin-top: 10px; color: var(--accent); border-color: var(--accent-line); font-size: 14px; }
 .ingredient .sub { margin: 10px 0 0; }
