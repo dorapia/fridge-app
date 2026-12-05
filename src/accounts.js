@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:
 import pg from "pg";
 import { replacePlan } from "../public/lib.js";
 import { AppError } from "./errors.js";
+import { createShare } from "./share.js";
 
 export const SESSION_SECONDS = 60 * 60 * 24 * 7;
 export const MAX_AI_DAILY_LIMIT = 1_000_000;
@@ -54,6 +55,8 @@ export function createAccounts(db, identitySecret, { userLimit, globalLimit, unl
   }
 
   return {
+    share: createShare(db),
+
     async register({ provider, subject, name, revocation }) {
       const key = createHmac("sha256", identitySecret).update(provider + ":" + subject).digest("hex");
       await query("delete from fridge_private.sessions where expires_at <= now()");
@@ -137,7 +140,7 @@ export function createAccounts(db, identitySecret, { userLimit, globalLimit, unl
       const { result } = await one("select fridge_private.reserve_ai_attempt($1, $2, $3, $4, $5, $6) as result",
         [id, sessionId, userLimit, globalLimit, admin === true, mock === true]);
       if (result === "member") throw new AppError(429, "오늘 내 AI 이용 한도에 도달했어요. 한국 시간 자정에 초기화돼요.");
-      if (result === "global") throw new AppError(429, "오늘 냉털 전체 AI 이용 한도에 도달했어요. 한국 시간 자정에 초기화돼요.");
+      if (result === "global") throw new AppError(429, "오늘 집밥노트 전체 AI 이용 한도에 도달했어요. 한국 시간 자정에 초기화돼요.");
       if (result === "suspended") throw new AppError(403, "이 계정의 AI 이용이 중지되어 있어요.");
       if (result !== "ok") throw new AppError(403, "승인된 계정만 이용할 수 있어요.");
     },

@@ -18,6 +18,7 @@ export const LIMITS = {
   days: [1, 7],
   meals: [1, 4],
   minutes: [5, 240],
+  servings: [1, 20],
 };
 
 const bad = (message) => new AppError(400, message);
@@ -106,18 +107,55 @@ function cleanConditions(conditions) {
   dislikes: listText(conditions.dislikes, LIMITS.shortText, "싫어하는 음식"),
   notes: text(conditions.notes, LIMITS.notes, "추가 요청"),
   maxMinutes: maxMinutes === null ? null : integer(maxMinutes, LIMITS.minutes, "최대 조리 시간"),
+  servings: (conditions.servings ?? null) === null ? null : integer(conditions.servings, LIMITS.servings, "인원수"),
   days: integer(conditions.days ?? 3, LIMITS.days, "일수"),
   mealsPerDay: integer(conditions.mealsPerDay ?? 2, LIMITS.meals, "하루 끼니 수"),
   };
 }
 
+const isToday = (value, now) => parseDay(value) !== null && Math.abs(daysBetween(localDay(now), value)) <= 2;
+const SLOT_NAMES = ["아침", "점심", "저녁", "간식"];
+
 export function validatePlaceRequest(body, now) {
   if (!isObject(body) || typeof body.id !== "string" || parseDay(body.date) === null || typeof body.slot !== "string" ||
-      parseDay(body.today) === null || Math.abs(daysBetween(localDay(now), body.today)) > 2) {
+      !isToday(body.today, now)) {
     throw bad("넣을 날짜와 끼니를 확인해 주세요.");
   }
   const { id, date, slot, today } = body;
-  return { id, date, slot, today, allergies: listText(body.allergies, LIMITS.shortText, "알레르기") };
+  const servings = body.servings === undefined || body.servings === null ? null : integer(body.servings, LIMITS.servings, "인원수");
+  return { id, date, slot, today, servings, allergies: listText(body.allergies, LIMITS.shortText, "알레르기") };
+}
+
+/** 식단에서 메뉴를 다른 날짜로 옮기기 */
+export function validateMoveRequest(body, now) {
+  if (!isObject(body) || parseDay(body.fromDate) === null || parseDay(body.toDate) === null ||
+      !SLOT_NAMES.includes(body.slot) || !isToday(body.today, now) || typeof body.name !== "string") {
+    throw bad("옮길 메뉴와 날짜를 확인해 주세요.");
+  }
+  const { fromDate, slot, toDate, today, name } = body;
+  return { fromDate, slot, toDate, today, name };
+}
+
+/** 채팅 메시지. 메뉴는 서버에 저장된 내 추천이나 식단에서만 붙여요. */
+export function validateMessage(body, now) {
+  if (!isObject(body)) throw bad("메시지를 확인해 주세요.");
+  const value = typeof body.text === "string" ? body.text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim() : body.text;
+  if (value !== undefined && typeof value !== "string") throw bad("메시지를 확인해 주세요.");
+  const text = value ?? "";
+  if (text.length > 300) throw bad("메시지는 300자까지 보낼 수 있어요.");
+  let attach = null;
+  const meal = body.meal;
+  if (meal !== undefined && meal !== null) {
+    if (!isObject(meal) || !isToday(meal.today, now)) throw bad("붙일 메뉴를 확인해 주세요.");
+    if (meal.source === "suggestion" && typeof meal.id === "string") {
+      const servings = meal.servings === undefined || meal.servings === null ? null : integer(meal.servings, LIMITS.servings, "인원수");
+      attach = { source: "suggestion", id: meal.id, today: meal.today, servings };
+    } else if (meal.source === "plan" && parseDay(meal.date) !== null && SLOT_NAMES.includes(meal.slot)) {
+      attach = { source: "plan", date: meal.date, slot: meal.slot, today: meal.today };
+    } else throw bad("붙일 메뉴를 확인해 주세요.");
+  }
+  if (!text && !attach) throw bad("메시지를 입력해 주세요.");
+  return { text, attach };
 }
 
 /** "다른 메뉴": 식단을 만들 때의 입력에 바꿀 자리와 지금 메뉴 이름을 더해요. */
@@ -139,6 +177,7 @@ export function validateDraft(body) {
     conditions: cleanConditions(body.conditions),
     reviewed: body.reviewed === true,
     checked: cleanChecked(body.checked ?? []),
+    shopping: ["price", "quality", "organic"].includes(body.shopping) ? body.shopping : "price",
   };
 }
 

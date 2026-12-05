@@ -32,6 +32,7 @@ export const DEFAULT_CONDITIONS = Object.freeze({
   dislikes: "",
   notes: "",
   maxMinutes: null,
+  servings: null, // 비우면 나 + 공유 멤버 수
   days: 3,
   mealsPerDay: 2,
 });
@@ -261,15 +262,112 @@ export function shoppingList(plan, ingredients, today) {
   return [...items.values()];
 }
 
-export const shareText = (items) => ["냉털 장보기", ...items.map((item) => `- ${item.name}`)].join("\n");
+export const shareText = (items) => ["집밥노트 장보기", ...items.map((item) => `- ${item.name}`)].join("\n");
 
-/** 일반 검색 링크예요. 재료 이름만 보내요. (제휴·수익 없음) */
-export function shopLinks(name) {
-  const query = encodeURIComponent(searchTerm(name));
-  return [
-    { label: "컬리에서 찾기", store: "kurly", url: `https://www.kurly.com/search?sword=${query}` },
-    { label: "네이버에서 찾기", store: "naver", url: `https://search.shopping.naver.com/search/all?query=${query}` },
-  ];
+export const SHOPPING_PREFERENCES = { price: "가격 낮은순", quality: "프리미엄", organic: "유기농" };
+const PREFERENCE_WORD = { price: "", quality: " 프리미엄", organic: " 유기농" };
+
+/** 상품 조회와 같은 검색어(재료 이름 + 검색 조건)예요. */
+export const shoppingKeyword = (name, preference = "price") => searchTerm(name) + (PREFERENCE_WORD[preference] ?? "");
+
+/** 쿠팡 일반 검색 링크. 재료 이름과 검색 조건만 보내요. (제휴·수익 없음) */
+export const coupangSearchUrl = (name, preference = "price") =>
+  `https://www.coupang.com/np/search?q=${encodeURIComponent(shoppingKeyword(name, preference))}`;
+
+/** 구매 완료한 항목은 아래로, 해제하면 원래 순서로 돌아가요. */
+export function orderShopping(items, checked) {
+  const done = new Set(checked);
+  return [...items.filter((item) => !done.has(item.name)), ...items.filter((item) => done.has(item.name))];
+}
+
+// ---------- 재료 양 ----------
+
+const AMOUNT_PATTERN = /^(반|\d+(?:\.\d+)?|\d+\/\d+)\s*([^\d\s]{1,6})$/;
+const UNIT_SCALE = { g: ["g", 1], kg: ["g", 1000], ml: ["ml", 1], l: ["ml", 1000] };
+
+/** "1모", "반 모", "0.5 모", "1/2모", "300g" 을 { value, unit } 으로. 모르면 null. */
+export function parseAmount(text) {
+  const match = AMOUNT_PATTERN.exec(String(text ?? "").trim());
+  if (!match) return null;
+  const [, raw, unit] = match;
+  const value = raw === "반" ? 0.5 : raw.includes("/") ? Number(raw.split("/")[0]) / Number(raw.split("/")[1]) : Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return { value, unit };
+}
+
+const base = ({ value, unit }) => {
+  const [baseUnit, scale] = UNIT_SCALE[unit.toLowerCase()] ?? [unit, 1];
+  return { value: value * scale, unit: baseUnit };
+};
+
+export const formatNumber = (value) => String(Math.round(value * 100) / 100);
+
+/** 1인분 양에 인원수를 곱한 표시. 값이 없으면 "". */
+export function scaledAmount(amount, servings = 1) {
+  if (!amount || !(amount.quantity > 0) || !amount.unit) return "";
+  return `${formatNumber(amount.quantity * servings)}${amount.unit}`;
+}
+
+/**
+ * 요리한 뒤 남은 양을 미리 채워요. 보유량과 사용량의 단위가 같을 때만 계산하고,
+ * 모르거나 다 쓴 경우에는 빈칸("")이에요. (빈칸은 기존 수량을 그대로 둬요)
+ */
+export function remainingAmount(owned, amount, servings = 1) {
+  const have = parseAmount(owned);
+  if (!have || !amount || !(amount.quantity > 0)) return "";
+  const used = parseAmount(`${amount.quantity * servings}${amount.unit}`);
+  if (!used) return "";
+  const [a, b] = [base(have), base(used)];
+  if (a.unit !== b.unit) return "";
+  const left = (a.value - b.value) / (base({ value: 1, unit: have.unit }).value);
+  return left > 1e-9 ? `${formatNumber(left)}${have.unit}` : "";
+}
+
+/** 메뉴 재료 이름에 맞는 1인분 양 */
+export function amountFor(meal, name) {
+  const key = nameKey(name);
+  return (meal?.amounts ?? []).find((amount) => nameKey(amount.name) === key) ?? null;
+}
+
+/**
+ * '요리했어요' 표의 값을 냉장고에 반영해요.
+ * remaining: { id: "남은 양" } (빈칸은 그대로), used: 다 쓴 재료 id 들
+ */
+export function applyCooking(ingredients, { remaining = {}, used = [] }) {
+  const done = new Set(used);
+  let updated = 0;
+  const left = [];
+  for (const item of ingredients) {
+    if (done.has(item.id)) continue;
+    const next = String(remaining[item.id] ?? "").trim().slice(0, 30);
+    if (next && next !== item.quantity) {
+      left.push({ ...item, quantity: next });
+      updated++;
+    } else left.push(item);
+  }
+  return { ingredients: left, updated, removed: ingredients.length - left.length };
+}
+
+// ---------- 영양 ----------
+
+/** 탄·단·지 g 이 모두 있을 때만 열량 비율(%)을 합이 100 이 되게 나눠요. */
+export function macroRatios(nutrition) {
+  const grams = [nutrition?.carbs, nutrition?.protein, nutrition?.fat];
+  if (!grams.every((value) => Number.isInteger(value) && value >= 0)) return null;
+  const energy = [grams[0] * 4, grams[1] * 4, grams[2] * 9];
+  const total = energy.reduce((sum, value) => sum + value, 0);
+  if (!total) return null;
+  const exact = energy.map((value) => (value / total) * 100);
+  const percent = exact.map(Math.floor);
+  const order = [0, 1, 2].sort((a, b) => (exact[b] - percent[b]) - (exact[a] - percent[a]));
+  for (const index of order.slice(0, 100 - percent.reduce((sum, value) => sum + value, 0))) percent[index]++;
+  return { grams, percent };
+}
+
+/** 하루 예정 칼로리(1인). 값이 있는 끼니만 더하고, 몇 끼인지도 알려요. */
+export function plannedKcal(meals) {
+  const known = meals.filter((meal) => hasKcal(meal.kcal));
+  return known.length ? { total: known.reduce((sum, meal) => sum + meal.kcal, 0), known: known.length, all: meals.length } : null;
 }
 
 // ---------- 식단 ----------
@@ -284,11 +382,20 @@ export function dayKcal(day) {
   return day.meals.reduce((sum, meal) => sum + meal.kcal, 0);
 }
 
-export function todayConditions({ allergies, dislikes, notes }) {
-  return { ...DEFAULT_CONDITIONS, allergies, dislikes, notes, days: 1, mealsPerDay: 1 };
+export function todayConditions({ allergies, dislikes, notes, servings = null }) {
+  return { ...DEFAULT_CONDITIONS, allergies, dislikes, notes, servings, days: 1, mealsPerDay: 1 };
 }
 
 const words = (text) => String(text ?? "").split(/[,，、/;·\n]+/).map((word) => word.trim()).filter(Boolean);
+
+/** 쉼표 목록 여러 개를 겹치지 않게 합쳐요. (공유 멤버의 알레르기·싫어하는 음식) */
+export const joinLists = (...values) => [...new Set(values.flatMap(words))].join(", ");
+
+/** 싫어하는 음식이 메뉴 이름이나 재료에 그대로 들어 있는지 (보조 검사) */
+export function findDislikes(meal, dislikes) {
+  const names = [meal.name, ...(meal.usedIngredients ?? []), ...(meal.missingIngredients ?? [])].map((name) => String(name).replace(/\s+/g, ""));
+  return words(dislikes).filter((word) => names.some((name) => name.includes(word.replace(/\s+/g, ""))));
+}
 
 /** 식단을 만든 뒤에 알레르기가 새로 추가됐는지 */
 export function allergiesChanged(plan, allergies) {
@@ -323,19 +430,21 @@ export const SAMPLE_PLAN = {
   ],
 };
 
-// ---------- 추천을 식단에 넣기 (서버와 화면이 같이 써요) ----------
+// ---------- 식단의 자리 (서버와 화면이 같이 써요) ----------
 
-const SLOTS = ["아침", "점심", "저녁", "간식"];
-const NEW_PLAN_DAYS = 7;
+export const SLOTS = ["아침", "점심", "저녁", "간식"];
+export const PLACE_DAYS = 7;
 
-const shiftDay = (day, count) => new Date((dayNumber(day) + count) * 86_400_000).toISOString().slice(0, 10);
+export const shiftDay = (day, count) => new Date((dayNumber(day) + count) * 86_400_000).toISOString().slice(0, 10);
 const upcoming = (plan, today) => (plan?.days ?? []).filter((day) => day.date >= today);
+const bySlot = (a, b) => SLOTS.indexOf(a.slot) - SLOTS.indexOf(b.slot);
 
-/** 넣을 수 있는 날짜와 끼니. 앞으로의 식단이 없으면 오늘부터 7일의 빈 자리. */
+/** 넣을 수 있는 날짜(오늘부터 7일)와 끼니. 이미 있는 메뉴 이름도 알려요. */
 export function placeOptions(plan, today) {
-  const days = upcoming(plan, today);
-  if (days.length) return days;
-  return Array.from({ length: NEW_PLAN_DAYS }, (_, i) => ({ date: shiftDay(today, i), meals: SLOTS.map((slot) => ({ slot })) }));
+  return Array.from({ length: PLACE_DAYS }, (_, i) => {
+    const date = shiftDay(today, i);
+    return { date, meals: SLOTS.map((slot) => ({ slot, name: mealAt(plan, date, slot)?.name ?? "" })) };
+  });
 }
 
 /** 이 날짜에는 유통기한이 지나는 재료 안내 (식단 생성 때의 문구와 같게) */
@@ -346,26 +455,51 @@ function expiryWarnings(meal, date, ingredients) {
     .map(expiryWarning);
 }
 
+const isExpiryWarning = (text) => /이 날짜에는 .*지나요\.$/.test(text);
+
+/** 날짜가 바뀐 끼니의 기한 안내만 다시 계산해요. (조리 시간 안내는 그대로) */
+export function warningsFor(meal, date, ingredients) {
+  return [...(meal.warnings ?? []).filter((text) => !isExpiryWarning(text)), ...expiryWarnings(meal, date, ingredients ?? [])];
+}
+
 /**
- * 고른 자리 하나만 추천으로 바꾼 새 식단을 만들어요. 넣을 수 없으면 오류.
+ * 한 자리(날짜·끼니)에 메뉴를 넣어요. 없던 날짜는 만들고, 날짜와 끼니 순서를 지켜요.
+ * meal.allergies 가 있으면 식단 전체에는 모든 끼니가 제외한 알레르기만 남겨요.
+ */
+export function setMeal(plan, date, slot, meal) {
+  const rest = plan ?? { days: [] };
+  const days = rest.days.some((day) => day.date === date) ? rest.days : [...rest.days, { date, meals: [] }];
+  const next = {
+    ...rest,
+    days: days
+      .map((day) => (day.date !== date ? day : { ...day, meals: [...day.meals.filter((m) => m.slot !== slot), { ...meal, slot }].sort(bySlot) }))
+      .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)),
+  };
+  if (meal.allergies === undefined) return next;
+  const shared = new Set(words(meal.allergies));
+  return { ...next, conditions: { ...rest.conditions, allergies: words(rest.conditions?.allergies).filter((word) => shared.has(word)).join(", ") } };
+}
+
+/**
+ * 고른 자리에 추천을 넣어요. 그 자리에 메뉴가 있으면 바꿔요. 넣을 수 없으면 오류.
  * allergies: 지금 설정된 알레르기. 추천이 모두 제외한 경우에만 넣어요.
  */
-export function placeSuggestion(plan, suggestion, { date, slot, today, ingredients, allergies }) {
+export function placeSuggestion(plan, suggestion, { date, slot, today, ingredients, allergies, servings }) {
   if (!suggestion) throw new Error("넣을 추천이 없어요. 다시 추천받아 주세요.");
   if (suggestion.date < today) throw new Error("지난 추천이에요. 다시 추천받아 주세요.");
   if (allergiesChanged(suggestion, allergies)) {
     throw new Error("이 추천에는 지금의 알레르기 설정이 반영되지 않았어요. 다시 추천받아 주세요.");
   }
   if (date < today) throw new Error("오늘 이후의 자리를 골라 주세요.");
-  const target = placeOptions(plan, today).find((day) => day.date === date);
-  const index = target?.meals.findIndex((meal) => meal.slot === slot) ?? -1;
-  if (index < 0) throw new Error("고른 자리가 식단에 없어요. 다시 골라 주세요.");
-
+  if (!placeOptions(plan, today).some((day) => day.date === date) || !SLOTS.includes(slot)) {
+    throw new Error("고른 자리에 넣을 수 없어요. 오늘부터 7일 안에서 골라 주세요.");
+  }
   const applied = suggestion.conditions?.allergies ?? "";
   const meal = {
     ...suggestion.meal,
     slot,
     allergies: applied,
+    ...(Number.isInteger(servings) && { servings }),
     warnings: expiryWarnings(suggestion.meal, date, ingredients),
   };
   if (!upcoming(plan, today).length) {
@@ -378,28 +512,41 @@ export function placeSuggestion(plan, suggestion, { date, slot, today, ingredien
     });
   }
   const { suggestion: _, ...rest } = plan;
-  return putMeal(rest, date, index, meal);
+  return setMeal(rest, date, slot, meal);
 }
 
-/** 한 자리만 바꿔요. 식단 전체에는 모든 끼니가 제외한 알레르기만 남겨요. */
-function putMeal(plan, date, index, meal) {
-  const shared = new Set(words(meal.allergies));
-  return {
+/**
+ * 메뉴를 같은 끼니의 다른 날짜로 옮겨요. 옮길 날짜에 메뉴가 있으면 오류예요.
+ * 오늘 이전으로는 옮기지 않고, 기한 안내는 새 날짜로 다시 계산해요.
+ */
+export function moveMeal(plan, { fromDate, slot, toDate, today, ingredients }) {
+  const meal = mealAt(plan, fromDate, slot);
+  if (!meal) throw new Error("옮길 메뉴가 식단에 없어요. 새로고침해 주세요.");
+  if (dayNumber(toDate) === null) throw new Error("옮길 날짜를 확인해 주세요.");
+  if (fromDate < today || toDate < today) throw new Error("오늘 이후의 날짜로만 옮길 수 있어요.");
+  if (fromDate === toDate) return plan;
+  if (mealAt(plan, toDate, slot)) {
+    const [, month, day] = toDate.split("-").map(Number);
+    throw new Error(`${month}월 ${day}일 ${slot}에 이미 메뉴가 있어요. 다른 날짜를 골라 주세요.`);
+  }
+  const without = {
     ...plan,
-    days: plan.days.map((day) => (day.date === date ? { ...day, meals: day.meals.map((m, i) => (i === index ? meal : m)) } : day)),
-    conditions: { allergies: words(plan.conditions?.allergies).filter((word) => shared.has(word)).join(", ") },
+    days: plan.days
+      .map((day) => (day.date === fromDate ? { ...day, meals: day.meals.filter((m) => m.slot !== slot) } : day))
+      .filter((day) => day.meals.length),
   };
+  return setMeal(without, toDate, slot, { ...meal, warnings: warningsFor(meal, toDate, ingredients) });
 }
 
 // ---------- 다른 메뉴와 지난 식단 (서버와 화면이 같이 써요) ----------
 
-export const mealAt = (plan, date, slot) => plan?.days.find((day) => day.date === date)?.meals.find((meal) => meal.slot === slot);
+export const mealAt = (plan, date, slot) => plan?.days?.find((day) => day.date === date)?.meals.find((meal) => meal.slot === slot);
 
 /** "다른 메뉴"로 받은 끼니를 그 자리에 넣어요. 추천과 지난 식단은 그대로예요. */
 export function replaceMeal(plan, { date, slot, today, meal, allergies }) {
-  const index = plan?.days.find((day) => day.date === date)?.meals.findIndex((m) => m.slot === slot) ?? -1;
-  if (index < 0 || date < today) throw new Error("바꿀 자리가 식단에 없어요. 새로고침해 주세요.");
-  return putMeal(plan, date, index, { ...meal, slot, allergies });
+  const current = mealAt(plan, date, slot);
+  if (!current || date < today) throw new Error("바꿀 자리가 식단에 없어요. 새로고침해 주세요.");
+  return setMeal(plan, date, slot, { ...meal, slot, allergies, ...(current.servings && { servings: current.servings }) });
 }
 
 export const HISTORY_LIMIT = 5;

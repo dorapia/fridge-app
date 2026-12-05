@@ -4,14 +4,18 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
-import { mealAt, placeSuggestion, replaceMeal } from "../public/lib.js";
+import {
+  PLACE_DAYS, SLOTS, findDislikes, joinLists, mealAt, moveMeal, placeSuggestion, replaceMeal, setMeal, shiftDay, warningsFor,
+} from "../public/lib.js";
 import { MAX_AI_DAILY_LIMIT } from "./accounts.js";
 import { findViolations, parseAllergies } from "../public/allergy.js";
 import { createPlan, recognizeIngredients } from "./claude.js";
+import { daysBetween, localDay, parseDay } from "./dates.js";
 import { AppError, toAppError } from "./errors.js";
 import { SECURITY_HEADERS } from "./headers.js";
 import {
-  LIMITS, validateDraft, validatePlaceRequest, validatePlanRequest, validateRecognizeRequest, validateSwapRequest,
+  LIMITS, validateDraft, validateMessage, validateMoveRequest, validatePlaceRequest, validatePlanRequest,
+  validateRecognizeRequest, validateSwapRequest,
 } from "./validate.js";
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
@@ -82,7 +86,7 @@ export function createApp({
     next();
   });
 
-  app.get(["/admin", "/privacy"], (_req, res) => res.sendFile(path.join(publicDir, "index.html")));
+  app.get(["/admin", "/privacy", "/join"], (_req, res) => res.sendFile(path.join(publicDir, "index.html")));
   app.use(express.static(publicDir));
 
   app.use("/auth", express.urlencoded({ extended: false, limit: "2kb" }), (req, res) => {
@@ -286,8 +290,26 @@ export function createApp({
     await sendResult(res, (signal) => recognizeIngredients(client, images, { signal, beforeAttempt: attempt(req) }));
   });
 
+  /**
+   * 계정에 저장된 식사 조건을 더하고, 인원수를 정해요.
+   * 공유 그룹에서 2인분 이상이면 함께 먹는 것으로 보고 모든 멤버의 알레르기·싫어하는 음식을 적용해요.
+   */
+  const dining = async (req, conditions) => {
+    if (!req.member) return { ...conditions, servings: conditions.servings ?? 1 };
+    const saved = (await accounts.draft(req.member.id)).conditions ?? {};
+    const diners = await accounts.share.diners(req.member.id);
+    const servings = conditions.servings ?? Math.max(1, diners.length);
+    const others = diners.length > 1 && servings > 1 ? diners.filter((person) => person.id !== req.member.id) : [];
+    return {
+      ...conditions, servings,
+      allergies: joinLists(saved.allergies, conditions.allergies, ...others.map((person) => person.allergies)),
+      dislikes: joinLists(saved.dislikes, conditions.dislikes, ...others.map((person) => person.dislikes)),
+    };
+  };
+
   app.post("/api/plan", requireClient, express.json({ limit: LIMITS.planBody }), async (req, res) => {
     const input = validatePlanRequest(req.body, now());
+    input.conditions = await dining(req, input.conditions);
     const asSuggestion = req.body.suggestion === true;
     if (asSuggestion && (input.conditions.days !== 1 || input.conditions.mealsPerDay !== 1)) {
       throw new AppError(400, "추천은 한 끼만 받을 수 있어요.");
@@ -325,6 +347,143 @@ export function createApp({
       }
     });
     res.json({ plan });
+  });
+
+  // 메뉴를 같은 끼니의 다른 날짜로 옮겨요. 식단을 만든 사람만 옮길 수 있어요.
+  app.post("/api/plan/move", express.json({ limit: "2kb" }), async (req, res) => {
+    if (!req.member) throw new AppError(404, "없는 주소예요.");
+    const { fromDate, slot, toDate, today, name } = validateMoveRequest(req.body, now());
+    const plan = await accounts.changePlan(req.member.id, ({ draft, plan: saved }) => {
+      if (mealAt(saved, fromDate, slot)?.name !== name) throw new AppError(409, "식단이 바뀌었어요. 새로고침해 주세요.");
+      try {
+        return moveMeal(saved, { fromDate, slot, toDate, today, ingredients: draft.ingredients ?? [] });
+      } catch (error) {
+        throw new AppError(409, error.message);
+      }
+    });
+    const { suggestion: _, ...rest } = plan;
+    res.json({ plan: rest });
+  });
+
+  // ---------- 공유 ----------
+
+  app.use("/api/share", (req, _res, next) => {
+    if (!req.member) throw new AppError(404, "공유는 로그인해서 쓸 수 있어요.");
+    next();
+  });
+  const share = () => accounts.share;
+  const ownerOnly = async (req) => {
+    const { role } = await share().membership(req.member.id);
+    if (role === "member") throw new AppError(403, "공유 설정은 초대한 사람만 바꿀 수 있어요.");
+  };
+  const tokenOf = (body) => (typeof body?.token === "string" ? body.token : "");
+
+  app.get("/api/share", async (req, res) => res.json(await share().overview(req.member.id)));
+
+  app.post("/api/share/settings", express.json({ limit: "1kb" }), async (req, res) => {
+    const { fridge, plan } = req.body ?? {};
+    if (typeof fridge !== "boolean" || typeof plan !== "boolean") throw new AppError(400, "공유 범위를 확인해 주세요.");
+    await ownerOnly(req);
+    await share().settings(req.member.id, { fridge, plan });
+    res.json({ ok: true });
+  });
+
+  app.post("/api/share/invite", express.json({ limit: "1kb" }), async (req, res) => {
+    const { token, expiresAt } = await share().createInvite(req.member.id);
+    const origin = auth?.origin ?? `${req.protocol}://${req.headers.host}`;
+    // 토큰은 주소의 # 뒤에 둬서 서버 로그와 Referer 로 가지 않게 해요.
+    res.json({ url: `${origin}/join#${token}`, expiresAt });
+  });
+
+  app.post("/api/share/invite/cancel", express.json({ limit: "1kb" }), async (req, res) => {
+    await ownerOnly(req);
+    await share().cancelInvite(req.member.id);
+    res.json({ ok: true });
+  });
+
+  app.post("/api/share/invite/preview", express.json({ limit: "1kb" }), async (req, res) => {
+    res.json(await share().previewInvite(req.member.id, tokenOf(req.body)));
+  });
+
+  app.post("/api/share/invite/accept", express.json({ limit: "1kb" }), async (req, res) => {
+    res.json(await share().acceptInvite(req.member.id, tokenOf(req.body)));
+  });
+
+  app.post("/api/share/leave", express.json({ limit: "1kb" }), async (req, res) => {
+    await share().leave(req.member.id);
+    res.json({ ok: true });
+  });
+
+  app.post("/api/share/members/:id/remove", express.json({ limit: "1kb" }), async (req, res) => {
+    if (!memberIdPattern.test(req.params.id)) throw new AppError(400, "요청이 올바르지 않아요.");
+    await ownerOnly(req);
+    await share().removeMember(req.member.id, req.params.id.toLowerCase());
+    res.json({ ok: true });
+  });
+
+  app.get("/api/share/view", async (req, res) => res.json(await share().sharedView(req.member.id)));
+
+  app.get("/api/share/messages", async (req, res) => res.json({ messages: await share().messages(req.member.id) }));
+
+  /** 채팅에 붙일 메뉴는 서버에 저장된 내 추천이나 내 식단에서 가져와요. */
+  const snapshot = (meal, allergies) => ({
+    name: meal.name, slot: meal.slot ?? "", cookMinutes: meal.cookMinutes ?? null, kcal: meal.kcal ?? null,
+    nutrition: meal.nutrition ?? null, servings: meal.servings ?? null,
+    usedIngredients: meal.usedIngredients ?? [], missingIngredients: meal.missingIngredients ?? [],
+    steps: meal.steps ?? [], amounts: meal.amounts ?? [], allergies: allergies ?? meal.allergies ?? "",
+  });
+
+  app.post("/api/share/messages", express.json({ limit: "2kb" }), async (req, res) => {
+    const { text, attach } = validateMessage(req.body, now());
+    let meal = null;
+    if (attach) {
+      const saved = await accounts.draft(req.member.id);
+      if (attach.source === "suggestion") {
+        const suggestion = saved.plan?.suggestion;
+        if (!suggestion || suggestion.id !== attach.id || suggestion.date < attach.today) {
+          throw new AppError(409, "추천이 바뀌었어요. 새로고침해 주세요.");
+        }
+        meal = snapshot({ ...suggestion.meal, ...(attach.servings && { servings: attach.servings }) }, suggestion.conditions?.allergies);
+      } else {
+        const found = mealAt(saved.plan, attach.date, attach.slot);
+        if (!found) throw new AppError(409, "식단이 바뀌었어요. 새로고침해 주세요.");
+        meal = snapshot(found);
+      }
+    }
+    const id = await share().postMessage(req.member.id, { body: text, meal });
+    res.json({ id });
+  });
+
+  const messageId = (value) => {
+    if (!/^[1-9]\d{0,17}$/.test(value)) throw new AppError(400, "요청이 올바르지 않아요.");
+    return value;
+  };
+
+  app.post("/api/share/messages/:id/like", express.json({ limit: "1kb" }), async (req, res) => {
+    if (typeof req.body?.liked !== "boolean") throw new AppError(400, "요청이 올바르지 않아요.");
+    await share().like(req.member.id, messageId(req.params.id), req.body.liked);
+    res.json({ ok: true });
+  });
+
+  // "함께 먹을 메뉴로 정하기": 공유 식단의 그 칸만 바꿔요.
+  app.post("/api/share/messages/:id/choose", express.json({ limit: "1kb" }), async (req, res) => {
+    const { date, slot, today } = req.body ?? {};
+    if (parseDay(today) === null || Math.abs(daysBetween(localDay(now()), today)) > 2 || parseDay(date) === null ||
+        date < today || date > shiftDay(today, PLACE_DAYS - 1) || !SLOTS.includes(slot)) {
+      throw new AppError(400, "날짜와 끼니를 확인해 주세요. 오늘부터 7일 안에서 고를 수 있어요.");
+    }
+    const { role, ownerId, plan: planShared, meal } = await share().attachedMeal(req.member.id, messageId(req.params.id));
+    if (role === "member" && !planShared) throw new AppError(403, "식단 공유가 꺼져 있어 정할 수 없어요.");
+    const diners = await share().diners(req.member.id);
+    const allergies = joinLists(...diners.map((person) => person.allergies));
+    const blocked = findViolations([{ meals: [meal] }], parseAllergies(allergies));
+    if (blocked.length) throw new AppError(409, `멤버의 알레르기 식품(${blocked.join(", ")})이 들어 있는 것으로 보여 정하지 않았어요.`);
+    const disliked = findDislikes(meal, joinLists(...diners.map((person) => person.dislikes)));
+    if (disliked.length) throw new AppError(409, `멤버가 싫어하는 음식(${disliked.join(", ")})이 들어 있어 정하지 않았어요.`);
+    await accounts.changePlan(ownerId, ({ draft, plan }) => setMeal(plan, date, slot, {
+      ...meal, warnings: warningsFor({ ...meal, warnings: [] }, date, draft.ingredients ?? []), allergies: meal.allergies ?? "",
+    }));
+    res.json({ ok: true, date, slot });
   });
 
   // 한 끼만 다시 만들어요. 만들지 못했거나 검사에 걸리면 저장된 식단은 그대로예요.

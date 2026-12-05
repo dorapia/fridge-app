@@ -1,4 +1,4 @@
-import { expiryWarning } from "../public/lib.js";
+import { amountFor, expiryWarning, searchTerm } from "../public/lib.js";
 import { findViolations, matchAllergies, parseAllergies } from "../public/allergy.js";
 import { addDays } from "./dates.js";
 import { AppError } from "./errors.js";
@@ -39,6 +39,10 @@ const PLAN_SCHEMA = object({
           steps: array(string),
           cookMinutes: { type: "integer" },
           kcal: { type: "integer" },
+          amounts: array(object({ name: string, quantity: { type: "number" }, unit: string })),
+          carbsG: { type: "integer" },
+          proteinG: { type: "integer" },
+          fatG: { type: "integer" },
         }),
       ),
     }),
@@ -75,6 +79,7 @@ const PLAN_SYSTEM = `당신은 냉장고 속 재료로 평소에 해 먹는 식�
 - expiry(유통기한)가 빠른 재료가 어울리는 요리를 앞 날짜에 먼저 넣습니다. 유통기한이 지난 날짜의 끼니에는 그 재료를 쓰지 않습니다.
 - 어울리는 요리가 여럿이면 보유 재료를 더 쓰고 새로 사야 하는 재료가 적은 것을 고릅니다.
 - 보유 수량을 고려해 같은 재료를 지나치게 반복해서 쓰지 않습니다.
+- servings 는 이번에 함께 먹는 인원수입니다. 보유 수량이 그 인원에 충분한지 고려합니다.
 
 필드 작성법:
 - usedIngredients: 보유 재료(ingredients)의 name 을 글자 그대로 씁니다.
@@ -82,6 +87,8 @@ const PLAN_SYSTEM = `당신은 냉장고 속 재료로 평소에 해 먹는 식�
 - steps: 짧은 문장 3~6개.
 - cookMinutes: 준비를 포함한 분 단위 시간.
 - kcal: 그 끼니 1인분의 추정 칼로리(kcal, 정수). 대략의 추정치면 됩니다.
+- amounts: usedIngredients 와 missingIngredients 의 재료마다 1인분 기준의 양. name 은 그 재료 이름을 글자 그대로, quantity 는 숫자(예: 0.5), unit 은 짧은 단위(개, 모, 대, 쪽, g, ml, 큰술, 작은술, 컵, 줌 등)입니다. 보유 재료의 quantity 단위가 있으면 같은 단위를 씁니다.
+- carbsG, proteinG, fatG: 그 끼니 1인분의 탄수화물·단백질·지방 추정량(g, 정수).
 - notes: 식단 전체에 대한 한두 문장의 안내.
 
 사용자 요청:
@@ -169,7 +176,30 @@ function findOwned(name, inventory) {
 }
 
 /** 모델 응답이 요청한 모양인지 확인하고 화면용으로 정리해요. */
-function shapePlan(result, { dates, slots, inventory, maxMinutes }) {
+const isGrams = (value) => Number.isInteger(value) && value >= 0 && value <= 1000;
+
+/** 탄·단·지가 모두 그럴듯할 때만 남겨요. 지어내지 않도록 하나라도 없으면 표시하지 않아요. */
+export function cleanNutrition({ carbsG, proteinG, fatG } = {}) {
+  return [carbsG, proteinG, fatG].every(isGrams) && carbsG + proteinG + fatG > 0
+    ? { carbs: carbsG, protein: proteinG, fat: fatG } : null;
+}
+
+/** 메뉴 재료에 해당하는 1인분 양만 남겨요. */
+export function cleanAmounts(amounts, names) {
+  const result = [];
+  for (const amount of Array.isArray(amounts) ? amounts : []) {
+    const name = clean(amount?.name, 60);
+    const unit = clean(amount?.unit, 6);
+    const quantity = amount?.quantity;
+    if (!name || !unit || /\d/.test(unit) || typeof quantity !== "number" || !Number.isFinite(quantity) || quantity <= 0 || quantity > 5000) continue;
+    const owner = names.find((candidate) => amountFor({ amounts: [{ name: candidate }] }, name));
+    if (!owner || amountFor({ amounts: result }, owner)) continue;
+    result.push({ name: searchTerm(owner), quantity: Math.round(quantity * 100) / 100, unit });
+  }
+  return result.slice(0, 30);
+}
+
+function shapePlan(result, { dates, slots, inventory, maxMinutes, servings }) {
   const incomplete = () => new AppError(502, "AI가 식단을 빠짐없이 만들지 못했어요. 다시 시도해 주세요.");
   return dates.map((date) => {
     const day = result.days?.find((d) => d.date === date);
@@ -197,7 +227,12 @@ function shapePlan(result, { dates, slots, inventory, maxMinutes }) {
         if (!name || steps.length === 0) throw incomplete();
         // 추정치라 이상한 값은 표시하지 않아요.
         const kcal = Number.isInteger(meal.kcal) && meal.kcal > 0 && meal.kcal <= 5000 ? meal.kcal : null;
-        return { slot, name, usedIngredients: used, missingIngredients: missing, steps, cookMinutes, kcal, warnings };
+        return {
+          slot, name, usedIngredients: used, missingIngredients: missing, steps, cookMinutes, kcal, warnings,
+          amounts: cleanAmounts(meal.amounts, [...used, ...missing]),
+          nutrition: cleanNutrition(meal),
+          ...(servings && { servings }),
+        };
       }),
     };
   });
@@ -229,6 +264,7 @@ export async function createPlan(client, { startDate, ingredients, conditions, o
     dislikes: conditions.dislikes,
     maxCookMinutes: conditions.maxMinutes,
     notes: conditions.notes,
+    servings: conditions.servings ?? 1,
   };
 
   let feedback = "";
@@ -243,7 +279,7 @@ export async function createPlan(client, { startDate, ingredients, conditions, o
       { system: PLAN_SYSTEM, content, schema: PLAN_SCHEMA, effort: "medium", maxTokens: 32000 },
       options,
     );
-    const days = shapePlan(result, { dates, slots, inventory, maxMinutes: conditions.maxMinutes });
+    const days = shapePlan(result, { dates, slots, inventory, maxMinutes: conditions.maxMinutes, servings: conditions.servings });
     violations = findViolations(days, allergies);
     if (violations.length === 0) {
       return { days, notes: clean(result.notes, 500), excluded: { expired, allergens: allergenItems } };

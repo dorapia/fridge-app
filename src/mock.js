@@ -34,6 +34,13 @@ const DISHES = [
   ["흰쌀밥", ["쌀"], ["쌀을 씻어 불려요.", "물을 맞춰 밥을 지어요.", "뜸을 들여요."]],
 ];
 
+// 모의 응답의 1인분 양
+const MOCK_AMOUNTS = {
+  두부: { quantity: 0.5, unit: "모" }, 계란: { quantity: 2, unit: "개" }, 대파: { quantity: 0.25, unit: "대" },
+  김치: { quantity: 100, unit: "g" }, 밥: { quantity: 1, unit: "공기" }, 간장: { quantity: 1, unit: "큰술" },
+  돼지고기: { quantity: 150, unit: "g" }, 된장: { quantity: 1, unit: "큰술" }, 쌀: { quantity: 90, unit: "g" },
+};
+
 /** 알레르기·싫어하는 음식이 없는 요리만, 보유 재료를 쓰는 것부터 */
 function mockDishes(data) {
   const owned = data.ingredients.filter((i) => !i.allergens).map((i) => i.name);
@@ -60,10 +67,15 @@ function mockPlan(data) {
       meals: (dishes.length ? data.mealSlots : []).map(() => {
         const dish = dishes[index % dishes.length];
         index++;
+        const [carbsG, proteinG, fatG] = [40 + (index % 3) * 10, 15 + (index % 4) * 4, 10 + (index % 2) * 6];
         return {
           ...dish,
           cookMinutes: Math.min(15, data.maxCookMinutes ?? 15),
-          kcal: 320 + ((index * 70) % 240),
+          kcal: 4 * (carbsG + proteinG) + 9 * fatG,
+          carbsG, proteinG, fatG,
+          amounts: [...dish.usedIngredients, ...dish.missingIngredients].map((name) => ({
+            name, ...(MOCK_AMOUNTS[name] ?? { quantity: 1, unit: "개" }),
+          })),
         };
       }),
     })),
