@@ -516,3 +516,86 @@ test("today's suggestion leaves the plan alone until the member places it", asyn
   assert.equal(calls(), 3);
   assert.equal((await accounts.adminList()).totals.today, 3);
 });
+
+test("swapping one meal charges once, keeps the old menu on failure and stays out of past plans", async (t) => {
+  const { browser, accounts, calls, onAttempt } = await fixture(t, { globalLimit: 30 });
+  const user = browser();
+  const { accountId } = await user.signin("kakao", "kakao");
+  await accounts.changeStatus(accountId, "approve");
+  await accounts.changeAiSettings(accountId, { enabled: true, dailyLimit: 20 });
+  const post = (path, body) => user.request(path, { method: "POST", body, accountId });
+  const stored = async () => (await user.request("/api/state", { accountId })).json();
+  const used = async () => (await accounts.adminList()).totals.today;
+  const today = localDay(new Date());
+  const ingredients = [{ name: "두부" }];
+  const draft = { ingredients, conditions: {}, checked: ["대파"], reviewed: true };
+  await post("/api/state", draft);
+  const generate = () => post("/api/plan", { startDate: today, ingredients, conditions: { days: 2, mealsPerDay: 1 } });
+
+  // 새 식단을 만들 때마다 이전 식단이 남아요.
+  assert.equal((await generate()).status, 200);
+  assert.equal((await stored()).plan.history, undefined);
+  assert.equal((await generate()).status, 200);
+  const { suggestion } = await (await post("/api/plan", {
+    startDate: today, ingredients, conditions: { days: 1, mealsPerDay: 1 }, suggestion: true,
+  })).json();
+  const before = (await stored()).plan;
+  assert.deepEqual([before.history.length, before.history[0].history], [1, undefined]);
+
+  // 저장된 식단의 이름을 바꿔 두면 모의 응답("두부조림"/"땅콩 두부조림")과 다른 메뉴가 돼요.
+  await accounts.changePlan(accountId, ({ plan }) => {
+    plan.days[0].meals[0].name = "처음 메뉴";
+    return plan;
+  });
+  const kept = (await stored()).plan;
+  const body = {
+    startDate: today, date: today, slot: "저녁", current: "처음 메뉴", ingredients,
+    conditions: { days: 1, mealsPerDay: 1 },
+  };
+  const swap = (extra) => post("/api/plan/swap", { ...body, ...extra });
+  let count = await used();
+  // 화면이 오래됐으면 AI 를 부르지 않아요.
+  assert.equal((await swap({ current: "다른 이름" })).status, 409);
+  assert.equal((await swap({ slot: "아침" })).status, 409);
+  assert.equal(await used(), count);
+
+  // 계정에 저장된 알레르기는 요청에 없어도 적용해요.
+  await post("/api/state", { ...draft, conditions: { allergies: "땅콩" } });
+  const swapped = await swap();
+  assert.equal(swapped.status, 200);
+  const { plan } = await swapped.json();
+  assert.equal(await used(), count + 1);
+  assert.deepEqual([plan.days[0].meals[0].name, plan.days[0].meals[0].allergies], ["두부조림", "땅콩"]);
+  assert.deepEqual(plan.days[1], before.days[1]);
+  assert.deepEqual([plan.history, plan.suggestion], [before.history, undefined]);
+  assert.deepEqual((await stored()).plan, { ...plan, suggestion });
+  assert.deepEqual((await stored()).checked, draft.checked);
+
+  // 기다리는 동안 알레르기가 늘면 넣지 않아요.
+  await accounts.changePlan(accountId, () => kept);
+  await post("/api/state", draft);
+  count = await used();
+  const changed = calls();
+  onAttempt(() => post("/api/state", { ...draft, conditions: { allergies: "두부" } }));
+  const late = await swap();
+  assert.equal(late.status, 409);
+  assert.match((await late.json()).error, /알레르기/);
+  assert.equal(calls(), changed + 1);
+  assert.deepEqual((await stored()).plan, kept);
+
+  // 기다리는 동안 자리가 바뀌면 덮어쓰지 않아요.
+  await post("/api/state", draft);
+  onAttempt(() => accounts.changePlan(accountId, ({ plan: current }) => {
+    current.days[0].meals[0].name = "그새 바뀐 메뉴";
+    return current;
+  }));
+  assert.equal((await swap()).status, 409);
+  assert.equal((await stored()).plan.days[0].meals[0].name, "그새 바뀐 메뉴");
+
+  // 한도를 넘으면 기존 메뉴 그대로예요.
+  onAttempt(() => {});
+  await accounts.changePlan(accountId, () => kept);
+  await accounts.changeAiSettings(accountId, { enabled: true, dailyLimit: 1 });
+  assert.equal((await swap()).status, 429);
+  assert.deepEqual((await stored()).plan, kept);
+});

@@ -51,7 +51,13 @@ export function createMockClient({ delayMs = 300 } = {}) {
               await new Promise((resolve) => setTimeout(resolve, delayMs));
               const { content } = params.messages[0];
               if (content.some((block) => block.type === "image")) return reply(mockIngredients());
-              return reply(mockPlan(JSON.parse(content[0].text)));
+              const plan = mockPlan(JSON.parse(content[0].text));
+              // "다른 메뉴" 요청이면 피할 이름과 겹치지 않게 해요.
+              const avoid = JSON.parse(content[1]?.text.match(/\[.*\]$/)?.[0] ?? "[]");
+              for (const meal of plan.days.flatMap((day) => day.meals)) {
+                while (avoid.includes(meal.name)) meal.name += " (새로)";
+              }
+              return reply(plan);
             },
           };
         },

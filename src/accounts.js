@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import pg from "pg";
+import { replacePlan } from "../public/lib.js";
 import { AppError } from "./errors.js";
 
 export const SESSION_SECONDS = 60 * 60 * 24 * 7;
@@ -105,9 +106,9 @@ export function createAccounts(db, identitySecret, { userLimit, globalLimit, unl
       if (!result.rowCount) throw new AppError(403, "승인된 계정만 이용할 수 있어요.");
     },
 
+    /** 새 식단으로 바꾸면서 이전 식단은 plan.history 에 남겨요. */
     async savePlan(memberId, plan) {
-      const result = await query("update fridge_private.members set plan = $2 where id = $1 and status = 'approved'", [memberId, plan]);
-      if (!result.rowCount) throw new AppError(403, "승인된 계정만 이용할 수 있어요.");
+      await this.changePlan(memberId, ({ plan: old }) => replacePlan(old, plan));
     },
 
     /** "오늘 한 끼" 추천은 식단(days)을 건드리지 않고 plan 안에 하나만 둬요. */

@@ -196,9 +196,10 @@ function shapePlan(result, { dates, slots, inventory, maxMinutes }) {
   });
 }
 
-export async function createPlan(client, { startDate, ingredients, conditions }, options = {}) {
-  const dates = Array.from({ length: conditions.days }, (_, i) => addDays(startDate, i));
-  const slots = MEAL_SLOTS[conditions.mealsPerDay];
+/** only: "다른 메뉴"처럼 한 자리만 만들 때의 { date, slot, avoid }. 기한 기준일(startDate)은 그대로 오늘이에요. */
+export async function createPlan(client, { startDate, ingredients, conditions, only }, options = {}) {
+  const dates = only ? [only.date] : Array.from({ length: conditions.days }, (_, i) => addDays(startDate, i));
+  const slots = only ? [only.slot] : MEAL_SLOTS[conditions.mealsPerDay];
   const allergies = parseAllergies(conditions.allergies);
 
   // 유통기한이 이미 지난 재료는 모델에게 보내지 않아요.
@@ -228,6 +229,7 @@ export async function createPlan(client, { startDate, ingredients, conditions },
   // 알레르기 검사에 걸리면 한 번만 다시 요청해요.
   for (let attempt = 0; attempt < 2; attempt++) {
     const content = [{ type: "text", text: JSON.stringify(data) }];
+    if (only) content.push({ type: "text", text: `다음 메뉴와 겹치지 않는 다른 요리를 골라 주세요: ${JSON.stringify(only.avoid)}` });
     if (feedback) content.push({ type: "text", text: feedback });
     const result = await askJson(
       client,

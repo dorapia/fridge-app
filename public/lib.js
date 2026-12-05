@@ -369,18 +369,51 @@ export function placeSuggestion(plan, suggestion, { date, slot, today, ingredien
     warnings: expiryWarnings(suggestion.meal, date, ingredients),
   };
   if (!upcoming(plan, today).length) {
-    return {
+    // 끝난 식단을 통째로 대신할 때만 지난 식단으로 남겨요.
+    return replacePlan(plan, {
       days: [{ date, meals: [meal] }],
       notes: suggestion.notes ?? "",
       excluded: suggestion.excluded,
       conditions: { allergies: applied },
-    };
+    });
   }
   const { suggestion: _, ...rest } = plan;
-  const shared = new Set(words(applied));
+  return putMeal(rest, date, index, meal);
+}
+
+/** 한 자리만 바꿔요. 식단 전체에는 모든 끼니가 제외한 알레르기만 남겨요. */
+function putMeal(plan, date, index, meal) {
+  const shared = new Set(words(meal.allergies));
   return {
-    ...rest,
+    ...plan,
     days: plan.days.map((day) => (day.date === date ? { ...day, meals: day.meals.map((m, i) => (i === index ? meal : m)) } : day)),
     conditions: { allergies: words(plan.conditions?.allergies).filter((word) => shared.has(word)).join(", ") },
   };
+}
+
+// ---------- 다른 메뉴와 지난 식단 (서버와 화면이 같이 써요) ----------
+
+export const mealAt = (plan, date, slot) => plan?.days.find((day) => day.date === date)?.meals.find((meal) => meal.slot === slot);
+
+/** "다른 메뉴"로 받은 끼니를 그 자리에 넣어요. 추천과 지난 식단은 그대로예요. */
+export function replaceMeal(plan, { date, slot, today, meal, allergies }) {
+  const index = plan?.days.find((day) => day.date === date)?.meals.findIndex((m) => m.slot === slot) ?? -1;
+  if (index < 0 || date < today) throw new Error("바꿀 자리가 식단에 없어요. 새로고침해 주세요.");
+  return putMeal(plan, date, index, { ...meal, slot, allergies });
+}
+
+export const HISTORY_LIMIT = 5;
+
+/** 지난 식단. 최근 것이 앞이에요. */
+export const pastPlans = (plan) =>
+  (Array.isArray(plan?.history) ? plan.history : []).filter((past) => isPlan(past) && past.days.length);
+
+/** 식단을 통째로 바꿀 때 이전 식단을 지난 식단 앞에 남겨요. 추천은 남기지 않아요. */
+export function replacePlan(old, next) {
+  let history = pastPlans(old);
+  if (old?.days?.length) {
+    const { history: _, suggestion: __, ...past } = old;
+    history = [past, ...history].slice(0, HISTORY_LIMIT);
+  }
+  return history.length ? { ...next, history } : next;
 }

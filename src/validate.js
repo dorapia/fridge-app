@@ -14,6 +14,7 @@ export const LIMITS = {
   notes: 500,
   checked: 200,
   checkedName: 60,
+  menuName: 80,
   days: [1, 7],
   meals: [1, 4],
   minutes: [5, 240],
@@ -117,6 +118,17 @@ export function validatePlaceRequest(body, now) {
   }
   const { id, date, slot, today } = body;
   return { id, date, slot, today, allergies: listText(body.allergies, LIMITS.shortText, "알레르기") };
+}
+
+/** "다른 메뉴": 식단을 만들 때의 입력에 바꿀 자리와 지금 메뉴 이름을 더해요. */
+export function validateSwapRequest(body, now) {
+  const input = validatePlanRequest(body, now);
+  const { date, slot } = body;
+  const current = text(body.current, LIMITS.menuName, "메뉴 이름");
+  if (parseDay(date) === null || date < input.startDate || !["아침", "점심", "저녁", "간식"].includes(slot) || !current) {
+    throw bad("바꿀 날짜와 끼니를 확인해 주세요.");
+  }
+  return { ...input, date, slot, current };
 }
 
 export function validateDraft(body) {

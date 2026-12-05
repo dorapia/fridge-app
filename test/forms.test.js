@@ -29,6 +29,8 @@ const status = { authRequired: true, authenticated: true, status: "approved", ac
 const planRequests = [];
 const confirms = [];
 let answer = true;
+const swapRequests = [];
+let swapReply;
 let nextPlanDate = localDay();
 const planOn = (date) => ({
   days: [{ date, meals: [{ slot: "저녁", name: "계란찜", usedIngredients: [], missingIngredients: [], steps: [], warnings: [] }] }],
@@ -52,6 +54,10 @@ Object.assign(globalThis, {
     if (path === "/api/plan") {
       planRequests.push(JSON.parse(options.body));
       return { status: 200, json: async () => planOn(nextPlanDate) };
+    }
+    if (path === "/api/plan/swap") {
+      swapRequests.push(JSON.parse(options.body));
+      return swapReply;
     }
     if (path === "/api/state" && options.method === "POST") saved.push(JSON.parse(options.body));
     return { status: 200, json: async () => (path === "/api/status" ? status : path === "/api/state" ? stored : {}) };
@@ -238,4 +244,44 @@ test("알레르기 칸 아래에 어떻게 읽었는지 보여줘요", () => {
   }
   type(myForm, "allergies", "");
   assert.equal($("#my-allergy-hint").hidden, true);
+});
+
+const textOf = (node) => (typeof node === "string" ? node : [node.textContent, ...node.children.map(textOf)].join(" "));
+const button = (root, label) => find(root, (node) => node.textContent === label && node.onclick);
+
+test("'다른 메뉴'는 그 끼니만 바꾸고, 실패하면 그대로 두며, 새로 살 것의 체크를 풀어요", async () => {
+  await reviewedList("계란");
+  nextPlanDate = localDay();
+  answer = true;
+  await makePlan();
+  find($("#plan"), (node) => node.className === "meal-row").onclick();
+
+  swapReply = { status: 502, json: async () => ({ error: "같은 메뉴가 다시 나왔어요." }) };
+  await button($("#meal"), "다른 메뉴").onclick();
+  assert.match($("#message").textContent, /같은 메뉴.*그대로/);
+  assert.match(textOf($("#meal")), /계란찜/);
+  const [sent] = swapRequests;
+  assert.deepEqual([sent.date, sent.slot, sent.current, sent.conditions.days, sent.conditions.mealsPerDay],
+    [localDay(), "저녁", "계란찜", 1, 1]);
+
+  const next = { ...planOn(localDay()), history: [planOn("2000-01-01")] }; // 서버는 지난 식단을 그대로 돌려줘요.
+  Object.assign(next.days[0].meals[0], { name: "파전", missingIngredients: ["대파"] });
+  swapReply = { status: 200, json: async () => ({ plan: next }) };
+  await button($("#meal"), "다른 메뉴").onclick();
+  assert.match(textOf($("#meal")), /파전/);
+  assert.match($("#message").textContent, /'계란찜' 대신 '파전'/);
+});
+
+test("마이에서 지난 식단을 볼 수 있고, '다른 메뉴'는 지난 식단을 늘리지 않아요", async () => {
+  tabs.my.onclick();
+  const shown = textOf($("#history"));
+  assert.match(shown, /지난 식단/);
+  assert.match(shown, /계란찜/);
+  const count = () => $("#history").children.filter((node) => node.className === "card").length;
+  const before = count();
+  assert.equal(before, 1);
+  await makePlan(); // 파전이 든 식단이 지난 식단이 돼요.
+  tabs.my.onclick();
+  assert.equal(count(), 2);
+  assert.match(textOf($("#history").children[1]), /파전/);
 });

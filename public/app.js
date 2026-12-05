@@ -14,12 +14,16 @@ import {
   kcalText,
   localDay,
   makeIngredient,
+  mealAt,
   mealIngredients,
   mergeIngredients,
   parseState,
+  pastPlans,
   placeOptions,
   placeSuggestion,
   removeIngredients,
+  replaceMeal,
+  replacePlan,
   responseError,
   shareText,
   shopLinks,
@@ -143,7 +147,10 @@ function showTab(name) {
   if (name === "shopping") renderShopping();
   // 조건, 마이, 요청 칸은 같은 저장값이라 화면을 바꿀 때마다 다시 채워요.
   fillConditions();
-  if (name === "my") renderMy();
+  if (name === "my") {
+    renderMy();
+    renderHistory();
+  }
   window.scrollTo(0, 0);
 }
 
@@ -551,10 +558,10 @@ function loadingInfo(conditions) {
   ].filter(Boolean);
 }
 
-async function requestPlan(conditions, loadingText, extra) {
+async function requestPlan(conditions, loadingText, extra, path = "/api/plan") {
   await flushDraft();
   return api(
-    "/api/plan",
+    path,
     {
       startDate: localDay(),
       ingredients: state.ingredients.map(({ name, quantity, expiry, estimated }) => ({ name, quantity, expiry, estimated })),
@@ -572,11 +579,11 @@ async function generate(event) {
   if (needsReview()) return;
   // AI 를 부르기 전에 물어요. 취소하면 식단도 AI 횟수도 그대로예요.
   if (state.plan?.days.some((day) => day.date >= localDay()) &&
-      !confirm("기존 식단(직접 넣은 끼니 포함)이 새 식단으로 바뀌어요. 계속할까요?")) return;
+      !confirm("기존 식단(직접 넣은 끼니 포함)이 새 식단으로 바뀌어요. 기존 식단은 마이의 '지난 식단'에 남아요. 계속할까요?")) return;
   try {
     const { conditions } = state;
     const plan = await requestPlan(conditions, "식단을 짜고 있어요");
-    state.plan = { ...plan, conditions: { allergies: conditions.allergies } };
+    state.plan = replacePlan(state.plan, { ...plan, conditions: { allergies: conditions.allergies } });
     state.suggestion = null;
     state.checked = [];
     openedMeal = null;
@@ -618,15 +625,22 @@ function suggestionCard() {
     el("button", { type: "button", className: "outline wide", textContent: "추천 보기", onclick: openSuggestion }));
 }
 
+/** 식단의 일부를 바꿔요. 새로 살 것이 된 항목은 예전 체크를 풀어요. */
+function usePlan(plan, today) {
+  const names = (value) => shoppingList(value, state.ingredients, today).map((item) => item.name);
+  const before = new Set(names(state.plan));
+  const added = new Set(names(plan).filter((item) => !before.has(item)));
+  state.plan = plan;
+  state.checked = state.checked.filter((item) => !added.has(item));
+}
+
 async function placeIntoPlan(button) {
   button.disabled = true;
   const id = accountId;
   const today = localDay();
   const { date, slot } = choice;
   const { allergies } = state.conditions;
-  const names = (plan) => shoppingList(plan, state.ingredients, today).map((item) => item.name);
   try {
-    const before = new Set(names(state.plan));
     let plan;
     if (offline) {
       plan = placeSuggestion(state.plan, state.suggestion, { date, slot, today, ingredients: state.ingredients, allergies });
@@ -638,13 +652,10 @@ async function placeIntoPlan(button) {
     }
     if (id !== accountId) return;
     const { name } = state.suggestion.meal;
-    state.plan = plan;
+    usePlan(plan, today);
     state.suggestion = null;
     openedMeal = null;
     choice = { date: "", slot: "" };
-    // 새로 살 것이 된 항목은 예전 체크를 풀어요.
-    const added = new Set(names(plan).filter((item) => !before.has(item)));
-    state.checked = state.checked.filter((item) => !added.has(item));
     save();
     showTab("plan");
     showMessage(`${shortDay(date)} ${slot}에 '${name}' 넣었어요.`, "info");
@@ -700,7 +711,7 @@ function placeCard(suggestion) {
     el("h2", { textContent: "식단에 넣기" }),
     note("sub", hasPlan
       ? "고른 자리의 메뉴만 바뀌어요. 넣기 전에는 지금 식단이 그대로예요."
-      : `앞으로의 식단이 없어요. 날짜와 끼니를 고르면 이 한 끼로 식단을 시작해요.${state.plan ? " 지난 식단은 사라져요." : ""}`),
+      : `앞으로의 식단이 없어요. 날짜와 끼니를 고르면 이 한 끼로 식단을 시작해요.${state.plan ? " 이전 식단은 마이의 '지난 식단'에 남아요." : ""}`),
     el("div", { className: "row split" }, dates, slots),
     preview,
     blocked && note("message", "알레르기 설정이 바뀌어 넣을 수 없어요. 다시 추천받아 주세요."),
@@ -871,6 +882,33 @@ function cookedSection(items, past) {
     }));
 }
 
+/** 한 끼만 다시 받아요. 실패하면 지금 메뉴를 그대로 둬요. */
+async function swapMeal(date, { slot, name }) {
+  showMessage("");
+  if (needsReview()) return;
+  const id = accountId;
+  const today = localDay();
+  try {
+    const conditions = { ...state.conditions, days: 1, mealsPerDay: 1 };
+    const result = await requestPlan(conditions, "다른 메뉴를 고르고 있어요", { date, slot, current: name }, "/api/plan/swap");
+    if (id !== accountId) return;
+    // 로그인 없는 모의 모드에는 서버에 저장한 식단이 없어서 여기서 바꿔요.
+    usePlan(offline ? replaceMeal(state.plan, { date, slot, today, ...result }) : result.plan, today);
+    save();
+    cooked = null;
+    renderMeal();
+    showMessage(`'${name}' 대신 '${mealAt(state.plan, date, slot).name}'(으)로 바꿨어요.`, "info");
+  } catch (error) {
+    showMessage(`${error.message} 기존 메뉴는 그대로예요.`);
+  }
+}
+
+function swapSection(date, meal) {
+  return el("div", {},
+    el("button", { type: "button", className: "outline wide", textContent: "다른 메뉴", onclick: () => swapMeal(date, meal) }),
+    note("sub center", "이 끼니만 새로 골라요. AI 1회 사용(알레르기 검사에 걸리면 1회 더). 바꾸면 지금 메뉴는 남지 않아요."));
+}
+
 function renderMeal() {
   const root = $("#meal");
   const suggestion = openedMeal?.suggestion ? currentSuggestion() : null;
@@ -921,6 +959,7 @@ function renderMeal() {
         el("ol", {}, ...meal.steps.map((step) => el("li", { textContent: step })))),
       kcal && note("sub", KCAL_NOTE),
       usable.length > 0 && cookedSection(usable, !listed),
+      !suggestion && !past && swapSection(day.date, meal),
       suggestion && placeCard(suggestion),
     ].filter(Boolean),
   );
@@ -1019,6 +1058,41 @@ function renderMy() {
   if (ai && !ai.enabled) usage = "AI 이용이 중지되어 있어요.";
   else if (ai && !ai.unlimited) usage = `오늘 남은 AI 횟수 ${ai.remaining}회 · 만들 때 1회 사용 (알레르기 검사에 걸리면 1회 더)`;
   for (const node of document.querySelectorAll("[data-ai-hint]")) node.textContent = usage;
+}
+
+// ---------- 지난 식단 (보기만 해요) ----------
+
+function pastMeal(meal) {
+  const items = (label, list) => list.length > 0 && `${label}: ${list.join(", ")}`;
+  return el("details", { className: "card" },
+    el("summary", {},
+      el("span", {}, el("span", { className: "slot", textContent: meal.slot }), el("strong", { textContent: meal.name })),
+      el("span", { className: "muted", textContent: kcalText(meal.kcal) })),
+    note("muted", [meal.cookMinutes && `${meal.cookMinutes}분`, items("있던 재료", meal.usedIngredients), items("살 재료", meal.missingIngredients)]
+      .filter(Boolean).join(" · ")),
+    el("ol", {}, ...meal.steps.map((step) => el("li", { textContent: step }))));
+}
+
+function pastCard(plan) {
+  const allergies = plan.conditions?.allergies?.trim();
+  return el("details", { className: "card" },
+    el("summary", {}, el("strong", { textContent: planSubtitle(plan) })),
+    allergies && note("sub", `만들 때 제외한 알레르기: ${allergies}`),
+    allergiesChanged(plan, state.conditions.allergies) &&
+      note("warning", "지금 알레르기 설정이 반영되지 않은 식단이에요. 따라 만들기 전에 재료를 확인하세요."),
+    ...plan.days.flatMap((day) => [
+      el("h2", { className: "label", textContent: formatDay(day.date, "") }),
+      ...day.meals.map(pastMeal),
+    ]));
+}
+
+function renderHistory() {
+  const past = pastPlans(state.plan);
+  $("#history").replaceChildren(
+    el("h2", { className: "label", textContent: "지난 식단" }),
+    ...(past.length ? past.map(pastCard) : [note("card sub", "새 식단을 만들면 이전 식단이 여기에 남아요.")]),
+    note("sub", "최근 5개까지 남겨요. 칼로리는 AI 추정치예요."),
+  );
 }
 
 /** AI 를 쓴 뒤 남은 횟수만 다시 읽어요. 실패해도 화면은 그대로 둬요. */
@@ -1372,7 +1446,7 @@ for (const selector of ["#logout", "#gate-logout"]) {
 }
 for (const selector of ["#delete-account", "#gate-delete"]) {
   $(selector).onclick = (event) => {
-    if (confirm("회원 탈퇴 시 재료, 조건, 마지막 식단과 장보기 체크를 삭제해요. 탈퇴할까요?")) {
+    if (confirm("회원 탈퇴 시 재료, 조건, 식단(지난 식단 포함)과 장보기 체크를 삭제해요. 탈퇴할까요?")) {
       endAccount("/api/account/delete", event.currentTarget);
     }
   };

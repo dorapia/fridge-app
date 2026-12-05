@@ -4,13 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
-import { placeSuggestion } from "../public/lib.js";
+import { mealAt, placeSuggestion, replaceMeal } from "../public/lib.js";
 import { MAX_AI_DAILY_LIMIT } from "./accounts.js";
 import { findViolations, parseAllergies } from "../public/allergy.js";
 import { createPlan, recognizeIngredients } from "./claude.js";
 import { AppError, toAppError } from "./errors.js";
 import { SECURITY_HEADERS } from "./headers.js";
-import { LIMITS, validateDraft, validatePlaceRequest, validatePlanRequest, validateRecognizeRequest } from "./validate.js";
+import {
+  LIMITS, validateDraft, validatePlaceRequest, validatePlanRequest, validateRecognizeRequest, validateSwapRequest,
+} from "./validate.js";
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 const memberIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -272,6 +274,43 @@ export function createApp({
       }
     });
     res.json({ plan });
+  });
+
+  // 한 끼만 다시 만들어요. 만들지 못했거나 검사에 걸리면 저장된 식단은 그대로예요.
+  app.post("/api/plan/swap", requireClient, express.json({ limit: LIMITS.planBody }), async (req, res) => {
+    const { date, slot, current, ...input } = validateSwapRequest(req.body, now());
+    const today = input.startDate;
+    // 계정에 저장된 것과 요청의 값을 모두 적용해요.
+    const join = (...values) => [...new Set(values.filter(Boolean))].join(", ");
+    const unchanged = (plan) => {
+      if (mealAt(plan, date, slot)?.name !== current) throw new AppError(409, "식단이 바뀌었어요. 새로고침해 주세요.");
+    };
+    const saved = req.member && await accounts.draft(req.member.id);
+    if (saved) unchanged(saved.plan);
+    const allergies = join(saved?.conditions?.allergies, input.conditions.allergies);
+    const conditions = { ...input.conditions, allergies, dislikes: join(saved?.conditions?.dislikes, input.conditions.dislikes) };
+    const avoid = [...new Set([current, ...(saved?.plan.days.flatMap((day) => day.meals.map((m) => m.name)) ?? [])])];
+
+    await sendResult(res, async (signal) => {
+      const made = await createPlan(client, { ...input, conditions, only: { date, slot, avoid } },
+        { signal, beforeAttempt: attempt(req) });
+      signal.throwIfAborted();
+      const [meal] = made.days[0].meals;
+      if (meal.name.replace(/\s/g, "") === current.replace(/\s/g, "")) {
+        throw new AppError(502, "같은 메뉴가 다시 나왔어요. 다시 시도해 주세요.");
+      }
+      if (!req.member) return { meal, allergies };
+      const plan = await accounts.changePlan(req.member.id, ({ draft, plan: latest }) => {
+        // 기다리는 동안 자리나 알레르기가 바뀌었을 수 있어요.
+        unchanged(latest);
+        if (findViolations([{ meals: [meal] }], parseAllergies(join(draft.conditions?.allergies, allergies))).length) {
+          throw new AppError(409, "알레르기 설정이 바뀌어 넣지 않았어요. 다시 시도해 주세요.");
+        }
+        return replaceMeal(latest, { date, slot, today, meal, allergies });
+      });
+      const { suggestion: _, ...rest } = plan;
+      return { plan: rest };
+    });
   });
 
   app.use("/api", (_req, _res, next) => next(new AppError(404, "없는 주소예요.")));
