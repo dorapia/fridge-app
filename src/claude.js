@@ -1,5 +1,5 @@
 import { expiryWarning } from "../public/lib.js";
-import { findViolations, matchAllergies, parseAllergies } from "./allergy.js";
+import { findViolations, matchAllergies, parseAllergies } from "../public/allergy.js";
 import { addDays } from "./dates.js";
 import { AppError } from "./errors.js";
 

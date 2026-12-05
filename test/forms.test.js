@@ -228,3 +228,14 @@ test("앞으로의 식단이 있으면 AI 호출 전에 묻고, 취소하면 아
   await makePlan();
   assert.deepEqual([confirms.length, planRequests.length], [1, 1]);
 });
+
+test("알레르기 칸 아래에 어떻게 읽었는지 보여줘요", () => {
+  tabs.my.onclick();
+  type(myForm, "allergies", "새우랑 키위");
+  for (const selector of ["#allergy-hint", "#my-allergy-hint"]) {
+    assert.match($(selector).textContent, /검사하는 단어: 새우, 키위/);
+    assert.equal($(selector).hidden, false);
+  }
+  type(myForm, "allergies", "");
+  assert.equal($("#my-allergy-hint").hidden, true);
+});

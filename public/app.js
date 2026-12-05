@@ -1,3 +1,4 @@
+import { allergyNotice } from "./allergy.js";
 import {
   DEFAULT_CONDITIONS,
   SAMPLE_PLAN,
@@ -515,6 +516,15 @@ function fillConditions() {
   for (const key of Object.keys(DEFAULT_CONDITIONS)) form.elements[key].value = state.conditions[key] ?? "";
   for (const key of ["allergies", "dislikes"]) myForm.elements[key].value = state.conditions[key] ?? "";
   $("#today-request").value = state.conditions.notes ?? "";
+  drawAllergyHints();
+}
+
+function drawAllergyHints() {
+  const text = allergyNotice(state.conditions.allergies);
+  for (const selector of ["#allergy-hint", "#my-allergy-hint"]) {
+    $(selector).textContent = text;
+    $(selector).hidden = !text;
+  }
 }
 
 const NUMBER_FIELDS = ["maxMinutes", "days", "mealsPerDay"];
@@ -524,6 +534,7 @@ function editCondition({ target }) {
   const { name, value } = target;
   const next = !NUMBER_FIELDS.includes(name) ? value : value === "" ? DEFAULT_CONDITIONS[name] : Number(value);
   state.conditions = { ...state.conditions, [name]: next };
+  if (name === "allergies") drawAllergyHints();
   save();
 }
 

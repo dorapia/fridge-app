@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import { placeSuggestion } from "../public/lib.js";
 import { MAX_AI_DAILY_LIMIT } from "./accounts.js";
-import { findViolations, parseAllergies } from "./allergy.js";
+import { findViolations, parseAllergies } from "../public/allergy.js";
 import { createPlan, recognizeIngredients } from "./claude.js";
 import { AppError, toAppError } from "./errors.js";
 import { SECURITY_HEADERS } from "./headers.js";

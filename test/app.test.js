@@ -3,7 +3,7 @@ import http from "node:http";
 import { after, describe, test } from "node:test";
 import Anthropic from "@anthropic-ai/sdk";
 import { formatDay, localDay, mergeIngredients, parseState } from "../public/lib.js";
-import { findViolations, matchAllergies, parseAllergies } from "../src/allergy.js";
+import { findViolations, matchAllergies, parseAllergies } from "../public/allergy.js";
 import { createApp } from "../src/app.js";
 import { createPlan, readJson } from "../src/claude.js";
 import { createMockClient } from "../src/mock.js";
