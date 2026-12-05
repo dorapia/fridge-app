@@ -2,6 +2,31 @@
 
 export const STORAGE_KEY = "fridge-app:v1";
 
+// 사진 1장의 base64 최대 길이. 5장을 보내도 Vercel 요청 한도(4.5MB)를 넘지 않아요.
+export const MAX_IMAGE_BASE64 = 800_000;
+// [긴 변 픽셀, JPEG 품질] 용량이 넘으면 다음 단계로 줄여요.
+export const SHRINK_STEPS = [[1568, 0.85], [1568, 0.7], [1280, 0.7], [1024, 0.65], [800, 0.6]];
+
+/** 한도에 맞을 때까지 단계적으로 다시 인코딩해요. 끝까지 넘으면 null. */
+export async function encodeWithinLimit(encode, limit = MAX_IMAGE_BASE64) {
+  for (const [side, quality] of SHRINK_STEPS) {
+    const result = await encode(side, quality);
+    if (result.data.length <= limit) return result;
+  }
+  return null;
+}
+
+/** 서버 응답에서 보여줄 오류 문구를 고르고, 성공이면 null. */
+export function responseError(status, data) {
+  // 오래 걸린 요청은 200 으로 시작한 뒤 { error } 가 올 수 있어요.
+  if (status >= 200 && status < 300 && data && !data.error) return null;
+  if (typeof data?.error === "string") return data.error;
+  // Vercel 이 직접 보내는 오류는 JSON 이 아니에요.
+  if (status === 413) return "사진 용량이 서버 한도(약 4MB)를 넘었어요. 사진 수를 줄여 주세요.";
+  if (status === 504) return "서버 처리 시간이 초과됐어요. 일수나 끼니 수를 줄여 다시 시도해 주세요.";
+  return "서버 응답을 읽지 못했어요. 잠시 후 다시 시도해 주세요.";
+}
+
 export const DEFAULT_CONDITIONS = Object.freeze({
   allergies: "",
   dislikes: "",

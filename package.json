@@ -7,7 +7,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "mock": "MOCK_AI=1 node server.js",
+    "mock": "node server.js --offline-mock",
     "test": "node --test"
   },
   "engines": {
@@ -15,6 +15,11 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",
-    "express": "^5.3.0"
+    "@auth/core": "^0.41.2",
+    "express": "^5.3.0",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1"
   }
 }

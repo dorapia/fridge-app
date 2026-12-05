@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import { createPlan, recognizeIngredients } from "./claude.js";
 import { AppError, toAppError } from "./errors.js";
-import { LIMITS, validatePlanRequest, validateRecognizeRequest } from "./validate.js";
+import { SECURITY_HEADERS } from "./headers.js";
+import { LIMITS, validateDraft, validatePlanRequest, validateRecognizeRequest } from "./validate.js";
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 
@@ -22,67 +23,214 @@ function isAllowedHost(hostHeader, allowLan) {
   return net.isIPv4(hostname) || hostname.endsWith(".local") || hostname === os.hostname().toLowerCase();
 }
 
-export function createApp({ client, mock = false, allowLan = false, now = () => new Date() }) {
+// Origin 이 있으면 접속한 주소와 같아야 해요. (브라우저가 아닌 도구는 Origin 을 보내지 않아요)
+function isSameOrigin(req) {
+  const { origin, host } = req.headers;
+  if (origin === undefined) return true;
+  try {
+    return new URL(origin).host === new URL(`http://${host}`).host;
+  } catch {
+    return false;
+  }
+}
+
+/** 오류를 사용자용으로 바꾸고, 서버 문제만 기록해요. 요청 본문(사진, 알레르기 등)은 남기지 않아요. */
+function report(error) {
+  const appError = toAppError(error);
+  if (appError.status >= 500) {
+    console.error("[error]", error.name, error.status ?? "", error.code ?? "");
+  }
+  return appError;
+}
+
+/**
+ * vercel: Vercel 함수로 실행해요. 로그인과 API는 설정된 운영 주소에서만 작동해요.
+ * deadlineMs: 0 이 아니면 이 시간이 지나면 AI 호출을 취소해요
+ * heartbeatMs: 오래 걸리는 응답에 이 간격으로 공백을 보내 연결을 유지해요
+ */
+export function createApp({
+  client,
+  mock = false,
+  offlineMock = false,
+  allowLan = false,
+  social,
+  vercel = false,
+  production = vercel,
+  deadlineMs = 0,
+  heartbeatMs = 10_000,
+  now = () => new Date(),
+}) {
   const app = express();
   app.disable("x-powered-by");
+  const { auth, accounts } = social ?? {};
+  const offline = offlineMock && mock && !auth && !production && !vercel && !allowLan;
+  const lockedReason = !auth && !offline ? "로그인과 데이터베이스 설정을 완료한 뒤 이용할 수 있어요." : null;
 
   app.use((req, res, next) => {
-    if (!isAllowedHost(req.headers.host ?? "", allowLan)) {
+    res.set(SECURITY_HEADERS);
+    // Vercel 에서는 *.vercel.app 이나 연결한 도메인이 Host 로 와요. 리바인딩 대신 로그인으로 보호해요.
+    if (!vercel && !isAllowedHost(req.headers.host ?? "", allowLan)) {
       return res.status(403).json({ error: "허용되지 않은 주소로 접속했어요." });
     }
-    res.set({
-      "Content-Security-Policy":
-        "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-      "X-Content-Type-Options": "nosniff",
-      "Referrer-Policy": "no-referrer",
-    });
     next();
   });
 
+  app.get(["/admin", "/privacy"], (_req, res) => res.sendFile(path.join(publicDir, "index.html")));
   app.use(express.static(publicDir));
 
-  app.get("/api/status", (_req, res) => {
-    res.json({ mock, ready: Boolean(client), maxPhotos: LIMITS.maxPhotos });
+  app.use("/auth", express.urlencoded({ extended: false, limit: "2kb" }), (req, res) => {
+    if (!auth) throw new AppError(503, lockedReason ?? "오프라인 모드예요.");
+    if (req.headers.host !== new URL(auth.origin).host) return res.redirect(303, auth.origin);
+    return auth.handle(req, res);
   });
 
-  // JSON 만 받아요. (다른 웹사이트가 단순 폼 요청으로 크레딧을 쓰지 못하게)
-  const requireJson = (req, _res, next) => {
-    if (!req.is("application/json")) return next(new AppError(415, "JSON 형식의 요청만 받아요."));
+  app.use("/api", (req, res, next) => {
+    res.set("Cache-Control", "no-store");
+    if (auth && req.headers.host !== new URL(auth.origin).host) {
+      throw new AppError(403, "설정된 서비스 주소로 접속해 주세요.");
+    }
+    if (req.method === "GET" || req.method === "HEAD") return next();
+    if (auth ? req.headers.origin !== auth.origin : !isSameOrigin(req)) {
+      throw new AppError(403, "다른 사이트에서 온 요청은 받지 않아요.");
+    }
+    if (!req.is("application/json")) throw new AppError(415, "JSON 형식의 요청만 받아요.");
+    next();
+  });
+
+  const info = () => ({ mock, ready: Boolean(client), maxPhotos: LIMITS.maxPhotos });
+  app.get("/api/status", async (req, res) => {
+    if (lockedReason) return res.json({ authRequired: true, authenticated: false, locked: true, error: lockedReason });
+    if (offline) return res.json({ authRequired: false, authenticated: true, ...info() });
+    const member = await auth.read(req);
+    if (!member) return res.json({ authRequired: true, authenticated: false });
+    res.json({
+      authRequired: true, authenticated: true,
+      accountId: member.id, status: member.status, admin: member.admin,
+      ...(member.status === "approved" && info()),
+    });
+  });
+
+  app.use("/api", async (req, _res, next) => {
+    if (lockedReason) throw new AppError(503, lockedReason);
+    if (auth) {
+      const member = await auth.read(req);
+      if (req.path === "/logout" && !member) return next();
+      if (!member) throw new AppError(401, "로그인이 필요해요.");
+      if (req.get("X-Fridge-Account") !== member.id) throw new AppError(409, "로그인한 계정이 바뀌었어요. 새로고침해 주세요.");
+      req.member = member;
+    }
+    next();
+  });
+
+  app.post("/api/logout", async (req, res) => {
+    if (req.member) await accounts.logout(req.member.sessionId);
+    auth?.clear(res);
+    res.json({ ok: true });
+  });
+
+  app.post("/api/account/delete", async (req, res) => {
+    if (!req.member) throw new AppError(403, "로그인이 필요해요.");
+    await accounts.remove(req.member.id);
+    auth.clear(res);
+    res.json({ ok: true });
+  });
+
+  app.use("/api/admin", (req, _res, next) => {
+    if (!req.member?.admin) throw new AppError(403, "관리자 계정으로 로그인해 주세요.");
+    next();
+  });
+
+  app.get("/api/admin", async (_req, res) => res.json(await accounts.adminList()));
+  app.post("/api/admin/members/:id", express.json({ limit: "2kb" }), async (req, res) => {
+    const { id } = req.params;
+    const { action } = req.body ?? {};
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ||
+        !["approve", "reject", "block", "delete"].includes(action)) throw new AppError(400, "요청이 올바르지 않아요.");
+    if (id.toLowerCase() === req.member.id && action !== "approve") throw new AppError(400, "내 계정은 회원 관리 화면에서 변경할 수 없어요.");
+    if (action === "delete") await accounts.remove(id);
+    else await accounts.changeStatus(id, action);
+    res.json({ ok: true });
+  });
+
+  // 저장과 AI API는 매 요청마다 현재 승인 상태를 확인해요.
+  app.use("/api", (req, _res, next) => {
+    if (auth && req.member.status !== "approved") throw new AppError(403, "승인된 계정만 이용할 수 있어요.");
+    next();
+  });
+
+  app.get("/api/state", async (req, res) => {
+    if (!req.member) throw new AppError(404, "없는 주소예요.");
+    res.json(await accounts.draft(req.member.id));
+  });
+
+  app.post("/api/state", express.json({ limit: LIMITS.planBody }), async (req, res) => {
+    if (!req.member) throw new AppError(404, "없는 주소예요.");
+    await accounts.saveDraft(req.member.id, validateDraft(req.body));
+    res.json({ ok: true });
+  });
+
+  const attempt = (req) => req.member && !mock ? () => accounts.reserve(req.member.id) : undefined;
+
+  const requireClient = (_req, _res, next) => {
     if (!client) {
-      return next(new AppError(503, "서버에 ANTHROPIC_API_KEY 가 설정되지 않았어요. .env 파일을 확인한 뒤 서버를 다시 시작해 주세요."));
+      return next(new AppError(503, "서버에 ANTHROPIC_API_KEY 가 설정되지 않았어요. 환경 변수를 확인한 뒤 서버를 다시 시작(배포)해 주세요."));
     }
     next();
   };
 
-  // 브라우저가 연결을 끊으면 API 호출도 취소해요.
-  const abortOnClose = (res) => {
-    const controller = new AbortController();
+  /**
+   * AI 호출 결과를 보내요. 브라우저가 연결을 끊거나 제한 시간이 지나면 호출을 취소해요.
+   * 오래 걸리면 휴대폰 브라우저가 끊지 않도록 JSON 앞에 공백을 흘려보내요.
+   * 그 뒤에 난 오류는 상태 코드를 바꿀 수 없어서 200 + { error } 로 알려요.
+   */
+  const sendResult = async (res, work) => {
+    const closed = new AbortController();
     res.on("close", () => {
-      if (!res.writableFinished) controller.abort();
+      if (!res.writableFinished) closed.abort();
     });
-    return controller.signal;
+    const deadline = deadlineMs ? AbortSignal.timeout(deadlineMs) : null;
+    const signal = deadline ? AbortSignal.any([closed.signal, deadline]) : closed.signal;
+    const heartbeat = setInterval(() => {
+      if (res.destroyed) return;
+      if (!res.headersSent) res.status(200).type("application/json");
+      res.write(" ");
+    }, heartbeatMs);
+
+    try {
+      const result = await work(signal);
+      clearInterval(heartbeat);
+      if (res.headersSent) res.end(JSON.stringify(result));
+      else res.json(result);
+    } catch (error) {
+      clearInterval(heartbeat);
+      const failure = deadline?.aborted
+        ? new AppError(504, "AI 응답이 너무 오래 걸려 중단했어요. 일수나 끼니 수를 줄여 다시 시도해 주세요.")
+        : error;
+      if (!res.headersSent) throw failure;
+      const appError = report(failure);
+      if (!res.destroyed) res.end(JSON.stringify({ error: appError.message }));
+    }
   };
 
-  app.post("/api/recognize", requireJson, express.json({ limit: LIMITS.recognizeBody }), async (req, res) => {
+  app.post("/api/recognize", requireClient, express.json({ limit: LIMITS.recognizeBody }), async (req, res) => {
     const { images } = validateRecognizeRequest(req.body);
-    const signal = abortOnClose(res);
-    res.json(await recognizeIngredients(client, images, { signal }));
+    await sendResult(res, (signal) => recognizeIngredients(client, images, { signal, beforeAttempt: attempt(req) }));
   });
 
-  app.post("/api/plan", requireJson, express.json({ limit: LIMITS.planBody }), async (req, res) => {
+  app.post("/api/plan", requireClient, express.json({ limit: LIMITS.planBody }), async (req, res) => {
     const input = validatePlanRequest(req.body, now());
-    const signal = abortOnClose(res);
-    res.json(await createPlan(client, input, { signal }));
+    await sendResult(res, async (signal) => {
+      const plan = await createPlan(client, input, { signal, beforeAttempt: attempt(req) });
+      signal.throwIfAborted();
+      if (req.member) await accounts.savePlan(req.member.id, { ...plan, conditions: { allergies: input.conditions.allergies } });
+      return plan;
+    });
   });
 
   app.use("/api", (_req, _res, next) => next(new AppError(404, "없는 주소예요.")));
 
   app.use((error, _req, res, _next) => {
-    const appError = toAppError(error);
-    // 요청 본문(사진, 알레르기 등)은 로그에 남기지 않아요.
-    if (appError.status >= 500) {
-      console.error(`[error] ${error.name}: ${error.status ?? ""} ${error.requestID ?? ""} ${error.message}`);
-    }
+    const appError = report(error);
     if (!res.headersSent && !res.destroyed) res.status(appError.status).json({ error: appError.message });
   });
 

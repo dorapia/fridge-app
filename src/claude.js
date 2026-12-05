@@ -3,7 +3,6 @@ import { addDays } from "./dates.js";
 import { AppError } from "./errors.js";
 
 export const MODEL = "claude-sonnet-5-5";
-const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
 export const MEAL_SLOTS = {
   1: ["저녁"],
@@ -102,7 +101,10 @@ export function readJson(message) {
   throw new AppError(502, "AI 응답을 읽지 못했어요. 다시 시도해 주세요.");
 }
 
-async function askJson(client, { system, content, schema, effort, maxTokens }, { signal }) {
+async function askJson(client, { system, content, schema, effort, maxTokens }, { signal, beforeAttempt }) {
+  signal?.throwIfAborted();
+  await beforeAttempt?.();
+  signal?.throwIfAborted();
   const stream = client.beta.messages.stream(
     {
       model: MODEL,
@@ -110,11 +112,8 @@ async function askJson(client, { system, content, schema, effort, maxTokens }, {
       system,
       messages: [{ role: "user", content }],
       output_config: { effort, format: { type: "json_schema", schema } },
-      // 안전 분류기가 거절하면 서버에서 권장 대체 모델로 다시 시도해요.
-      betas: [FALLBACK_BETA],
-      fallbacks: "default",
     },
-    { signal },
+    { signal, maxRetries: 0 },
   );
   return readJson(await stream.finalMessage());
 }

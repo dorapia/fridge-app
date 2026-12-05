@@ -15,7 +15,7 @@ export function toAppError(error) {
   if (error instanceof AppError) return error;
 
   // express.json() 오류
-  if (error?.type === "entity.too.large") return new AppError(413, "보내는 데이터가 너무 커요. 사진 수를 줄여 주세요.");
+  if (error?.type === "entity.too.large") return new AppError(413, "보내는 데이터가 너무 커요(한 번에 약 4MB까지). 사진 수를 줄여 주세요.");
   if (error?.type === "entity.parse.failed") return new AppError(400, "요청 형식이 올바르지 않아요.");
 
   // Anthropic SDK 오류: 구체적인 것부터 확인해요.

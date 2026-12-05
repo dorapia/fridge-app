@@ -3,8 +3,9 @@ import { AppError } from "./errors.js";
 
 export const LIMITS = {
   maxPhotos: 5,
-  maxImageBase64: 3 * 1024 * 1024, // 사진 1장 (브라우저에서 축소 후)
-  recognizeBody: "16mb",
+  // Vercel 함수의 요청 본문 한도(4.5MB) 안에 5장이 들어가야 해요.
+  maxImageBase64: 800_000, // 사진 1장 (브라우저에서 축소 후). public/lib.js 의 MAX_IMAGE_BASE64 와 같게
+  recognizeBody: 4_200_000, // 바이트
   planBody: "100kb",
   maxIngredients: 100,
   name: 40,
@@ -35,7 +36,7 @@ export function validateRecognizeRequest(body) {
         throw bad("지원하지 않는 사진 형식이에요.");
       }
       const { data, mediaType } = image;
-      if (data.length > LIMITS.maxImageBase64) throw new AppError(413, "사진 한 장의 용량이 너무 커요.");
+      if (data.length > LIMITS.maxImageBase64) throw new AppError(413, "사진 한 장의 용량이 너무 커요. 새로고침한 뒤 다시 골라 주세요.");
       if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data) || data.length % 4 !== 0) throw bad("사진 데이터가 올바르지 않아요.");
       if (!SIGNATURES[mediaType](Buffer.from(data.slice(0, 32), "base64"))) {
         throw bad("사진 데이터가 올바르지 않아요.");
@@ -76,26 +77,41 @@ export function validatePlanRequest(body, now) {
   if (!Array.isArray(ingredients) || ingredients.length === 0) throw bad("재료를 한 개 이상 입력해 주세요.");
   if (ingredients.length > LIMITS.maxIngredients) throw bad(`재료는 ${LIMITS.maxIngredients}개까지 가능해요.`);
 
-  const cleaned = ingredients.map((item) => {
+  return { startDate, ingredients: cleanIngredients(ingredients), conditions: cleanConditions(conditions) };
+}
+
+function cleanIngredients(ingredients, draft = false) {
+  return ingredients.map((item) => {
     if (!isObject(item)) throw bad("재료 형식이 올바르지 않아요.");
     const name = text(item.name, LIMITS.name, "재료 이름");
-    if (!name) throw bad("이름이 비어 있는 재료가 있어요.");
+    if (!draft && !name) throw bad("이름이 비어 있는 재료가 있어요.");
     const expiry = item.expiry ?? "";
     if (expiry !== "" && parseDay(expiry) === null) throw bad(`'${name}'의 유통기한이 올바르지 않아요.`);
-    return { name, quantity: text(item.quantity, LIMITS.quantity, "수량"), expiry };
+    return {
+      name, quantity: text(item.quantity, LIMITS.quantity, "수량"), expiry,
+      ...(draft && { confidence: item.confidence === "low" ? "low" : "high" }),
+    };
   });
+}
 
+function cleanConditions(conditions) {
   const maxMinutes = conditions.maxMinutes ?? null;
   return {
-    startDate,
-    ingredients: cleaned,
-    conditions: {
-      allergies: listText(conditions.allergies, LIMITS.shortText, "알레르기"),
-      dislikes: listText(conditions.dislikes, LIMITS.shortText, "싫어하는 음식"),
-      notes: text(conditions.notes, LIMITS.notes, "추가 요청"),
-      maxMinutes: maxMinutes === null ? null : integer(maxMinutes, LIMITS.minutes, "최대 조리 시간"),
-      days: integer(conditions.days ?? 3, LIMITS.days, "일수"),
-      mealsPerDay: integer(conditions.mealsPerDay ?? 2, LIMITS.meals, "하루 끼니 수"),
-    },
+  allergies: listText(conditions.allergies, LIMITS.shortText, "알레르기"),
+  dislikes: listText(conditions.dislikes, LIMITS.shortText, "싫어하는 음식"),
+  notes: text(conditions.notes, LIMITS.notes, "추가 요청"),
+  maxMinutes: maxMinutes === null ? null : integer(maxMinutes, LIMITS.minutes, "최대 조리 시간"),
+  days: integer(conditions.days ?? 3, LIMITS.days, "일수"),
+  mealsPerDay: integer(conditions.mealsPerDay ?? 2, LIMITS.meals, "하루 끼니 수"),
+  };
+}
+
+export function validateDraft(body) {
+  if (!isObject(body) || !isObject(body.conditions) || !Array.isArray(body.ingredients) ||
+      body.ingredients.length > LIMITS.maxIngredients) throw bad("저장할 재료와 조건을 확인해 주세요.");
+  return {
+    ingredients: cleanIngredients(body.ingredients, true),
+    conditions: cleanConditions(body.conditions),
+    reviewed: body.reviewed === true,
   };
 }

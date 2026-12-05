@@ -7,6 +7,7 @@ import { findViolations, matchAllergies, parseAllergies } from "../src/allergy.j
 import { createApp } from "../src/app.js";
 import { createPlan, readJson } from "../src/claude.js";
 import { createMockClient } from "../src/mock.js";
+import { LIMITS } from "../src/validate.js";
 
 const NOW = new Date(2026, 11, 30, 12);
 const TODAY = "2026-12-30";
@@ -22,7 +23,7 @@ async function listen(handler) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-const start = (options = {}) => listen(createApp({ client: createMockClient({ delayMs: 0 }), now: () => NOW, ...options }));
+const start = (options = {}) => listen(createApp({ client: createMockClient({ delayMs: 0 }), mock: true, offlineMock: true, now: () => NOW, ...options }));
 
 async function post(base, path, body, headers = { "Content-Type": "application/json" }) {
   const response = await fetch(base + path, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
@@ -59,7 +60,13 @@ function scripted(...replies) {
 describe("endpoints (mock)", () => {
   test("status and static files", async () => {
     const base = await start({ mock: true });
-    assert.deepEqual(await (await fetch(`${base}/api/status`)).json(), { mock: true, ready: true, maxPhotos: 5 });
+    assert.deepEqual(await (await fetch(`${base}/api/status`)).json(), {
+      authRequired: false,
+      authenticated: true,
+      mock: true,
+      ready: true,
+      maxPhotos: 5,
+    });
     const page = await fetch(base);
     assert.match(await page.text(), /냉털/);
     assert.match(page.headers.get("content-security-policy"), /default-src 'self'/);
@@ -84,8 +91,8 @@ describe("endpoints (mock)", () => {
       [{ images: [{ ...image, mediaType: "toString" }] }, 400],
       [{ images: [{ ...image, data: "!!!!" }] }, 400],
       [{ images: [{ ...image, data: Buffer.from("hello world!").toString("base64") }] }, 400],
-      [{ images: [{ ...image, data: "A".repeat(3 * 1024 * 1024 + 4) }] }, 413],
-      [{ images: [{ ...image, data: "A".repeat(17 * 1024 * 1024) }] }, 413],
+      [{ images: [{ ...image, data: "A".repeat(LIMITS.maxImageBase64 + 4) }] }, 413],
+      [{ images: [{ ...image, data: "A".repeat(LIMITS.recognizeBody) }] }, 413],
       ["{not json", 400],
     ];
     for (const [body, status] of cases) {
@@ -265,9 +272,9 @@ describe("real SDK against a local fake API", () => {
     assert.deepEqual(result.body, found);
     const [{ url, headers, body }] = seen;
     assert.match(url, /^\/v1\/messages/);
-    assert.match(headers["anthropic-beta"], /server-side-fallback-2026-07-01/);
+    assert.equal(headers["anthropic-beta"], undefined);
     assert.equal(body.model, "claude-sonnet-5-5");
-    assert.equal(body.fallbacks, "default");
+    assert.equal(body.fallbacks, undefined);
     assert.equal(body.stream, true);
     assert.equal(body.output_config.effort, "low");
     assert.equal(body.output_config.format.type, "json_schema");
