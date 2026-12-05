@@ -47,7 +47,7 @@ npm test
 
 3. 앱을 배포하기 전에 [AI 이용 설정 마이그레이션](supabase/migrations/20261205050000_fridge_ai_controls.sql)을 적용하세요. 전용 프로젝트에서는 현재 적용된 `20261205045919` 다음에 이 파일만 적용하세요. 새 DB에서는 기본 마이그레이션 → 역할 및 권한 설정 → AI 마이그레이션 순서로 적용하세요. 기존 회원은 AI 이용 허용과 기본 한도로 시작하며 저장 데이터와 사용량은 유지돼요. 새 예약 함수는 호출 역할의 권한으로 실행돼요. 마이그레이션은 기존 `fridge_app`에 실행 권한을 부여해요. 역할을 나중에 만들었다면 역할 및 권한 설정 후 `grant execute on function fridge_private.reserve_ai_attempt(uuid, uuid, integer, integer, boolean, boolean) to fridge_app;`도 실행하세요.
 4. 프로젝트의 **Connect → Transaction pooler**에 표시되는 호스트를 사용하세요. URL 형식은 `postgresql://fridge_app.xpvgdltrbvyzjfyxnyjn:<URL_인코딩된_DB_비밀번호>@<Connect_화면의_호스트>:6543/postgres`예요. 연결 문자열에서 `sslmode` 등 SSL 쿼리 옵션을 빼세요. 앱은 원격 연결에서 TLS 인증서와 호스트를 검증해요. 해당 엔드포인트에 별도 CA가 필요하면 `FRIDGE_DATABASE_CA`에 전체 PEM을 설정하세요. [Supabase SSL 안내](https://supabase.com/docs/guides/platform/ssl-enforcement) · [node-postgres SSL 설정](https://node-postgres.com/features/ssl)
-5. 공유 기능을 배포하기 전에 [공유 마이그레이션](supabase/migrations/20261205120000_fridge_share.sql)을 적용하세요. 공유 그룹, 멤버, 초대(해시), 채팅, 좋아요 테이블만 추가하고 기존 테이블은 바꾸지 않아요. `fridge_app` 역할이 있으면 권한도 함께 부여해요. 역할을 나중에 만들었다면 이 파일의 권한 부분을 다시 실행하세요.
+5. 공유 기능을 배포하기 전에 [공유 마이그레이션](supabase/migrations/20261205120000_fridge_share.sql)을 적용하세요. 공유 그룹, 멤버, 초대(해시), 채팅, 좋아요 테이블만 추가하고 기존 테이블은 바꾸지 않아요. 전용 프로젝트에는 `20261205152340` 버전의 `fridge_share`로 적용되어 있어요. `fridge_app` 역할이 있으면 권한도 함께 부여해요. 역할을 나중에 만들었다면 이 파일의 권한 부분을 다시 실행하세요.
 6. 오래된 가명 사용량은 AI 사용량을 새로 기록할 때 정리해요. 이용이 없는 날에도 정리하려면 Supabase Cron에서 매일 한국 시간 자정 이후 아래 SQL을 실행하도록 등록하세요. [Supabase Cron 안내](https://supabase.com/docs/guides/cron)
 
    ```sql
