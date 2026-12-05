@@ -98,5 +98,150 @@ export function parseState(raw) {
     conditions: { ...DEFAULT_CONDITIONS, ...(typeof saved.conditions === "object" ? saved.conditions : {}) },
     reviewed: saved.reviewed === true,
     plan: isPlan(saved.plan) ? saved.plan : null,
+    checked: Array.isArray(saved.checked) ? saved.checked.filter((name) => typeof name === "string") : [],
   };
 }
+
+// ---------- 유통기한 ----------
+
+const SOON_DAYS = 3;
+const dayNumber = (day) => {
+  const [year, month, date] = day.split("-").map(Number);
+  const time = Date.UTC(year, month - 1, date);
+  return new Date(time).toISOString().slice(0, 10) === day ? time / 86_400_000 : null;
+};
+
+/** 유통기한이 없거나 잘못됐으면 null. 당일까지는 먹을 수 있는 것으로 봐요. */
+export function expiryStatus(expiry, today) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry ?? "") || dayNumber(expiry) === null) return null;
+  const days = dayNumber(expiry) - dayNumber(today);
+  const short = expiry.slice(5).replace("-", ".");
+  if (days < 0) return { level: "expired", days, label: `지남 ${short}` };
+  return { level: days <= SOON_DAYS ? "soon" : "ok", days, label: `${days === 0 ? "D-day" : `D-${days}`} · ${short}` };
+}
+
+/** 기한이 이른 순. 기한 없는 재료는 뒤에. 원래 목록은 바꾸지 않아요. */
+export function sortByExpiry(ingredients) {
+  const key = (item) => item.expiry || "9999-99-99";
+  return [...ingredients].sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
+}
+
+// ---------- 메뉴 재료와 장보기 ----------
+
+// 집에 있다고 보는 기본 재료 (식단 프롬프트와 같게)
+const BASICS = new Set(["물", "소금", "후추", "설탕", "식용유"]);
+const AMOUNT_UNIT = "(?:개|모|대|g|kg|ml|L|컵|큰술|작은술|줌|통|봉|팩|장|쪽|알|마리|근)";
+
+/** "대파 1대", "우유(100ml)" 에서 양을 뺀 재료 이름 */
+export function searchTerm(name) {
+  const trimmed = String(name).trim();
+  const term = trimmed
+    .replace(/\s*\([^)]*\)/g, "")
+    .replace(new RegExp(`\\s*\\d+(?:[./]\\d+)?\\s*${AMOUNT_UNIT}$`, "i"), "")
+    .replace(/\s+(?:약\s*)?\d.*$/, "")
+    .replace(new RegExp(`\\s+(?:약간|조금|적당량|(?:반|한|두|세)\\s*${AMOUNT_UNIT})$`), "")
+    .trim();
+  return term || trimmed;
+}
+
+const nameKey = (name) => searchTerm(name).replace(/\s+/g, "").toLowerCase();
+
+export function findOwned(name, ingredients) {
+  const key = nameKey(name);
+  return ingredients.find((item) => item.name.trim() && nameKey(item.name) === key);
+}
+
+/** 메뉴에 필요한 재료를 지금 냉장고 목록 기준으로 있음/없음으로 나눠요. */
+export function mealIngredients(meal, ingredients) {
+  const have = [];
+  const missing = [];
+  const seen = new Set();
+  for (const name of [...meal.usedIngredients, ...meal.missingIngredients]) {
+    const key = nameKey(name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const owned = findOwned(name, ingredients);
+    if (owned) have.push(owned);
+    else if (!BASICS.has(searchTerm(name))) missing.push(searchTerm(name));
+  }
+  return { have, missing };
+}
+
+/** 오늘 이후 끼니에서 냉장고에 없는 재료. count 는 쓰이는 끼니 수. */
+export function shoppingList(plan, ingredients, today) {
+  const items = new Map();
+  for (const day of plan?.days ?? []) {
+    if (day.date < today) continue;
+    for (const meal of day.meals) {
+      for (const name of mealIngredients(meal, ingredients).missing) {
+        const key = nameKey(name);
+        const entry = items.get(key) ?? { name, count: 0 };
+        entry.count++;
+        items.set(key, entry);
+      }
+    }
+  }
+  return [...items.values()];
+}
+
+export const shareText = (items) => ["냉털 장보기", ...items.map((item) => `- ${item.name}`)].join("\n");
+
+/** 일반 검색 링크예요. 재료 이름만 보내요. (제휴·수익 없음) */
+export function shopLinks(name) {
+  const query = encodeURIComponent(searchTerm(name));
+  return [
+    { label: "컬리에서 찾기", store: "kurly", url: `https://www.kurly.com/search?sword=${query}` },
+    { label: "네이버에서 찾기", store: "naver", url: `https://search.shopping.naver.com/search/all?query=${query}` },
+  ];
+}
+
+// ---------- 식단 ----------
+
+const hasKcal = (value) => Number.isInteger(value) && value > 0;
+
+export const kcalText = (value) => (hasKcal(value) ? `약 ${value.toLocaleString("ko-KR")} kcal` : "");
+
+/** 모든 끼니에 값이 있을 때만 하루 합계를 내요. */
+export function dayKcal(day) {
+  if (!day.meals.length || !day.meals.every((meal) => hasKcal(meal.kcal))) return null;
+  return day.meals.reduce((sum, meal) => sum + meal.kcal, 0);
+}
+
+export function todayConditions({ allergies, dislikes }) {
+  return { ...DEFAULT_CONDITIONS, allergies, dislikes, days: 1, mealsPerDay: 1 };
+}
+
+const words = (text) => String(text ?? "").split(/[,，、/;·\n]+/).map((word) => word.trim()).filter(Boolean);
+
+/** 식단을 만든 뒤에 알레르기가 새로 추가됐는지 */
+export function allergiesChanged(plan, allergies) {
+  const applied = new Set(words(plan?.conditions?.allergies));
+  return words(allergies).some((word) => !applied.has(word));
+}
+
+// 로그인·승인 전에 보여주는 고정 예시 (AI 호출 없음)
+const sampleMeal = (slot, name, cookMinutes, kcal, usedIngredients, missingIngredients, steps) =>
+  ({ slot, name, cookMinutes, kcal, usedIngredients, missingIngredients, steps, warnings: [] });
+
+export const SAMPLE_PLAN = {
+  days: [
+    {
+      date: "2026-01-01",
+      meals: [
+        sampleMeal("점심", "계란볶음밥", 15, 520, ["계란", "밥", "대파"], [],
+          ["대파를 잘게 썰어 기름에 볶아요.", "계란을 풀어 넣고 저어요.", "밥을 넣고 소금으로 간해 볶아요."]),
+        sampleMeal("저녁", "두부된장국", 25, 320, ["두부", "애호박"], ["된장"],
+          ["물을 끓이고 된장을 풀어요.", "애호박을 넣고 5분 끓여요.", "두부를 넣고 한소끔 더 끓여요."]),
+      ],
+    },
+    {
+      date: "2026-01-02",
+      meals: [
+        sampleMeal("점심", "김치우동", 20, 480, ["김치", "대파"], ["우동면"],
+          ["김치를 볶다가 물을 부어요.", "우동면을 넣고 끓여요.", "대파를 올려요."]),
+        sampleMeal("저녁", "애호박전", 20, 350, ["애호박", "계란"], ["부침가루"],
+          ["애호박을 둥글게 썰어요.", "부침가루와 계란물을 입혀요.", "팬에 노릇하게 부쳐요."]),
+      ],
+    },
+  ],
+};

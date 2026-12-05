@@ -12,6 +12,8 @@ export const LIMITS = {
   quantity: 30,
   shortText: 200,
   notes: 500,
+  checked: 200,
+  checkedName: 60,
   days: [1, 7],
   meals: [1, 4],
   minutes: [5, 240],
@@ -113,5 +115,15 @@ export function validateDraft(body) {
     ingredients: cleanIngredients(body.ingredients, true),
     conditions: cleanConditions(body.conditions),
     reviewed: body.reviewed === true,
+    checked: cleanChecked(body.checked ?? []),
   };
+}
+
+/** 장보기에서 체크한 재료 이름 */
+function cleanChecked(checked) {
+  if (!Array.isArray(checked) || checked.length > LIMITS.checked ||
+      checked.some((name) => typeof name !== "string" || name.trim().length > LIMITS.checkedName)) {
+    throw bad("장보기 체크 상태를 확인해 주세요.");
+  }
+  return [...new Set(checked.map((name) => name.trim()).filter(Boolean))];
 }

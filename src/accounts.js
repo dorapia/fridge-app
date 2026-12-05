@@ -73,7 +73,7 @@ export function createAccounts(db, identitySecret, { userLimit, globalLimit, unl
 
     member(sessionId) {
       return one(`
-        select m.id, m.provider, m.status
+        select m.id, m.provider, m.status, m.display_name as name
         from fridge_private.sessions s join fridge_private.members m on m.id = s.member_id
         where s.id = $1 and s.expires_at > now()
       `, [sessionId]);
@@ -117,6 +117,27 @@ export function createAccounts(db, identitySecret, { userLimit, globalLimit, unl
       if (result === "global") throw new AppError(429, "오늘 냉털 전체 AI 이용 한도에 도달했어요. 한국 시간 자정에 초기화돼요.");
       if (result === "suspended") throw new AppError(403, "이 계정의 AI 이용이 중지되어 있어요.");
       if (result !== "ok") throw new AppError(403, "승인된 계정만 이용할 수 있어요.");
+    },
+
+    /** 화면 표시용 남은 횟수. 실제 차감과 거절은 reserve 가 해요. */
+    async usage({ id, admin, provider }) {
+      const row = await one(`
+        select m.ai_enabled as enabled, coalesce(m.ai_daily_limit, $2)::int as limit,
+               coalesce(u.attempts, 0)::int as used,
+               coalesce((select attempts from fridge_private.global_usage where day = ${today}), 0)::int as "globalUsed"
+        from fridge_private.members m
+        left join fridge_private.member_usage u on u.identity_key = m.identity_key and u.day = ${today}
+        where m.id = $1
+      `, [id, userLimit]);
+      if (!row) return null;
+      const { enabled } = row;
+      // reserve_ai_attempt 와 같은 조건: 검증된 Google 관리자 세션은 한도가 없어요.
+      if (admin === true && provider === "google") {
+        return { enabled, unlimited: true, limit: null, remaining: enabled ? null : 0, shared: false };
+      }
+      const own = Math.max(0, row.limit - row.used);
+      const global = Math.max(0, globalLimit - row.globalUsed);
+      return { enabled, unlimited: false, limit: row.limit, remaining: enabled ? Math.min(own, global) : 0, shared: enabled && global < own };
     },
 
     async adminList(adminId) {

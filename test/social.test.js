@@ -428,3 +428,35 @@ test("Vercel security headers match Express and OAuth cookies stay bound to the 
   assert.ok(cookies.some((cookie) => /^__Host-authjs\.csrf-token=/.test(cookie)));
   assert.ok(cookies.every((cookie) => /; Secure/i.test(cookie) && /; HttpOnly/i.test(cookie) && !/; Domain=/i.test(cookie)));
 });
+
+test("status reports the signed-in name and today's remaining AI uses", async (t) => {
+  const { browser, accounts } = await fixture(t, { globalLimit: 10 });
+  const admin = browser();
+  const user = browser();
+  const owner = await admin.signin("google", "verified");
+  const member = await user.signin("kakao", "kakao");
+  assert.deepEqual([member.name, member.provider, member.ai], ["카카오 사용자", "kakao", undefined]);
+  await accounts.changeStatus(owner.accountId, "approve");
+  await accounts.changeStatus(member.accountId, "approve");
+  const status = async (actor) => (await actor.request("/api/status")).json();
+  assert.deepEqual((await status(user)).ai, { enabled: true, unlimited: false, limit: 2, remaining: 2, shared: false });
+  await user.request("/api/recognize", { method: "POST", body: photos, accountId: member.accountId });
+  assert.equal((await status(user)).ai.remaining, 1);
+  assert.deepEqual((await status(admin)).ai, { enabled: true, unlimited: true, limit: null, remaining: null, shared: false });
+  await accounts.changeAiSettings(member.accountId, { enabled: true, dailyLimit: 20 });
+  assert.deepEqual((await status(user)).ai, { enabled: true, unlimited: false, limit: 20, remaining: 9, shared: true });
+  await accounts.changeAiSettings(member.accountId, { enabled: true, dailyLimit: 1 });
+  assert.equal((await status(user)).ai.remaining, 0);
+  await accounts.changeAiSettings(member.accountId, { enabled: false, dailyLimit: null });
+  assert.deepEqual([(await status(user)).ai.enabled, (await status(user)).ai.remaining], [false, 0]);
+});
+
+test("shopping checks are saved with the account", async (t) => {
+  const { browser, accounts } = await fixture(t);
+  const user = browser();
+  const { accountId } = await user.signin("kakao", "kakao");
+  await accounts.changeStatus(accountId, "approve");
+  const body = { ingredients: [], conditions: {}, checked: ["대파"] };
+  assert.equal((await user.request("/api/state", { method: "POST", body, accountId })).status, 200);
+  assert.deepEqual((await (await user.request("/api/state", { accountId })).json()).checked, ["대파"]);
+});

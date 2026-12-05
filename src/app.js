@@ -108,7 +108,8 @@ export function createApp({
     res.json({
       authRequired: true, authenticated: true,
       accountId: member.id, status: member.status, admin: member.admin,
-      ...(member.status === "approved" && info()),
+      name: member.name, provider: member.provider,
+      ...(member.status === "approved" && { ...info(), ai: await accounts.usage(member) }),
     });
   });
 

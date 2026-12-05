@@ -33,6 +33,7 @@ function mockPlan(data) {
           missingIngredients: ["양파"],
           steps: ["재료를 먹기 좋게 썰어요.", "팬에 식용유를 두르고 볶아요.", "소금과 후추로 간해요."],
           cookMinutes: Math.min(15, data.maxCookMinutes ?? 15),
+          kcal: 320 + ((index * 70) % 240),
         };
       }),
     })),

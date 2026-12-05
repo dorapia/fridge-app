@@ -1,13 +1,25 @@
 import {
   DEFAULT_CONDITIONS,
+  SAMPLE_PLAN,
   STORAGE_KEY,
+  allergiesChanged,
+  dayKcal,
   encodeWithinLimit,
+  expiryStatus,
+  findOwned,
   formatDay,
+  kcalText,
   localDay,
   makeIngredient,
+  mealIngredients,
   mergeIngredients,
   parseState,
   responseError,
+  shareText,
+  shopLinks,
+  shoppingList,
+  sortByExpiry,
+  todayConditions,
 } from "./lib.js";
 
 // 모델·사용자 문자열은 항상 textContent / value 로만 넣어요. innerHTML 은 쓰지 않아요.
@@ -26,6 +38,10 @@ let pendingDraft = null;
 let draftRevision = 0;
 let saveTimer;
 let saves = Promise.resolve();
+let account = {}; // /api/status 의 이름, 로그인 제공자, 남은 횟수
+let openedMeal = null; // { day, meal } 식단 안의 위치
+let removed = []; // 메뉴 화면에서 "없음"으로 바꾼 재료. 다시 "있음"이면 수량·기한까지 되돌려요.
+let sampleOpen = false;
 const isAdminPage = location.pathname === "/admin";
 const isPrivacyPage = location.pathname === "/privacy";
 
@@ -46,8 +62,11 @@ function save() {
       showMessage("이 브라우저에는 저장할 수 없어요. 새로고침하면 내용이 사라져요.");
     }
   } else if (accountId) {
-    const { ingredients, conditions, reviewed } = state;
-    pendingDraft = { id: accountId, revision: ++draftRevision, body: JSON.stringify({ ingredients, conditions, reviewed }) };
+    const { ingredients, conditions, reviewed, checked } = state;
+    pendingDraft = {
+      id: accountId, revision: ++draftRevision,
+      body: JSON.stringify({ ingredients, conditions, reviewed, checked: checked.slice(-200) }),
+    };
     clearTimeout(saveTimer);
     saveTimer = setTimeout(flushDraft, 250);
   }
@@ -92,20 +111,47 @@ function showMessage(text, kind = "error") {
   if (text) box.scrollIntoView({ block: "nearest" });
 }
 
+// 하위 화면이 어느 하단 탭에 속하는지
+const PARENT_TAB = { fridge: "fridge", photo: "fridge", conditions: "fridge", plan: "plan", meal: "plan", shopping: "plan", my: "my" };
+
 function showTab(name) {
   for (const panel of document.querySelectorAll("[data-panel]")) panel.hidden = panel.dataset.panel !== name;
   for (const button of document.querySelectorAll("[data-tab]")) {
-    if (button.dataset.tab === name) button.setAttribute("aria-current", "step");
+    if (button.dataset.tab === PARENT_TAB[name]) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
   showMessage("");
+  // 다른 화면에서 바뀐 내용을 반영해요.
+  if (name === "fridge") renderFridge();
+  if (name === "plan") renderPlan();
+  if (name === "meal") renderMeal();
+  if (name === "shopping") renderShopping();
+  if (name === "conditions") fillConditions();
+  if (name === "my") renderMy();
   window.scrollTo(0, 0);
 }
 
-async function api(path, body, loadingText) {
-  controller = new AbortController();
-  $("#loading-text").textContent = loadingText;
+function startLoading(text, info) {
+  const startedAt = Date.now();
+  const tick = () => {
+    const seconds = Math.floor((Date.now() - startedAt) / 1000);
+    $("#loading-elapsed").textContent = `${seconds}초 지남 · ${seconds < 60 ? "화면을 켜 두세요" : "몇 분 걸릴 수 있어요. 화면을 켜 두세요"}`;
+  };
+  tick();
+  $("#loading-text").textContent = text;
+  $("#loading-info").replaceChildren(...(info ?? []));
+  $("#loading-info").hidden = !info?.length;
   $("#loading").hidden = false;
+  const timer = setInterval(tick, 1000);
+  return () => {
+    clearInterval(timer);
+    $("#loading").hidden = true;
+  };
+}
+
+async function api(path, body, loadingText, loadingInfo) {
+  controller = new AbortController();
+  const stopLoading = startLoading(loadingText, loadingInfo);
   document.querySelector("main").setAttribute("aria-busy", "true");
   const startedAt = Date.now();
   try {
@@ -135,9 +181,10 @@ async function api(path, body, loadingText) {
     }
     throw error;
   } finally {
-    $("#loading").hidden = true;
+    stopLoading();
     document.querySelector("main").removeAttribute("aria-busy");
     controller = null;
+    void refreshUsage();
   }
 }
 
@@ -254,8 +301,7 @@ async function recognize() {
     for (const photo of photos) URL.revokeObjectURL(photo.url);
     photos = [];
     renderPhotos();
-    renderIngredients();
-    showTab("ingredients");
+    showTab("fridge");
     const added = state.ingredients.length - before;
     showMessage(
       ingredients.length === 0
@@ -268,40 +314,70 @@ async function recognize() {
   }
 }
 
-// ---------- 2. 재료 ----------
+// ---------- 2. 냉장고 ----------
+
+const soonest = () => {
+  const today = localDay();
+  return sortByExpiry(state.ingredients).filter((item) => expiryStatus(item.expiry, today)?.level === "soon");
+};
+
+function expiryChip(item) {
+  const status = expiryStatus(item.expiry, localDay());
+  return status && el("span", { className: `chip ${status.level}`, textContent: status.label });
+}
+
+/** 재료 목록은 그대로 두고 안내와 버튼만 다시 그려요. (입력 중에 포커스를 잃지 않게) */
+function renderFridgeStatus() {
+  const today = localDay();
+  const urgent = soonest().filter((item) => item.name.trim());
+  const expired = state.ingredients.filter((item) => expiryStatus(item.expiry, today)?.level === "expired");
+  const notes = [];
+  if (urgent.length) notes.push(`곧 기한이 끝나요: ${urgent.map((item) => item.name).join(", ")}. 먼저 써보세요.`);
+  if (expired.length) notes.push(`기한이 지난 재료 ${expired.length}개는 식단에서 빼요.`);
+  $("#soon").textContent = notes.join(" ");
+  $("#soon").hidden = !notes.length;
+  const empty = state.ingredients.length === 0;
+  $("#ingredient-empty").hidden = !empty;
+  $("#fridge-actions").hidden = empty;
+  $("#review").hidden = empty || state.reviewed;
+  $("#open-photo").className = empty ? "primary wide" : "outline wide";
+}
 
 function changed() {
   state.reviewed = false;
   save();
+  renderFridgeStatus();
 }
 
-function renderIngredients() {
-  const today = localDay();
-  const rows = state.ingredients.map((item) => {
-    const input = (key, props) =>
-      el("input", {
-        ...props,
-        value: item[key],
-        oninput: (event) => {
-          item[key] = event.target.value;
-          if (key === "name") item.confidence = "high";
-          changed();
-        },
-      });
-    return el(
-      "li",
-      {},
-      item.confidence === "low" && el("span", { className: "tag", textContent: "확실하지 않아요" }),
-      item.expiry && item.expiry < today && el("span", { className: "tag", textContent: "유통기한 지남 (식단에서 제외)" }),
-      el(
-        "div",
-        { className: "row" },
+function ingredientCard(item) {
+  const summary = el("summary");
+  const drawSummary = () => summary.replaceChildren(
+    el("span", {},
+      el("strong", { textContent: item.name || "(이름 없음)" }), " ",
+      el("span", { className: "muted", textContent: item.quantity })),
+    el("span", { className: "chips" },
+      item.confidence === "low" && el("span", { className: "chip soon", textContent: "확실하지 않아요" }),
+      expiryChip(item) || el("span", { className: "chip", textContent: "기한 없음" })),
+  );
+  const input = (key, props) =>
+    el("input", {
+      ...props,
+      value: item[key],
+      oninput: (event) => {
+        item[key] = event.target.value;
+        if (key === "name") item.confidence = "high";
+        drawSummary();
+        changed();
+      },
+    });
+  drawSummary();
+  return el("li", { className: "ingredient" },
+    el("details", {},
+      summary,
+      el("div", { className: "row" },
         input("name", { type: "text", maxLength: 40, ariaLabel: "재료 이름", placeholder: "재료 이름" }),
-        input("quantity", { type: "text", maxLength: 30, className: "quantity", ariaLabel: "수량", placeholder: "수량" }),
-      ),
-      el(
-        "div",
-        { className: "row" },
+        input("quantity", { type: "text", maxLength: 30, className: "quantity", ariaLabel: "수량", placeholder: "수량" })),
+      el("div", { className: "row" },
         el("label", {}, "유통기한 (선택)", input("expiry", { type: "date" })),
         el("button", {
           type: "button",
@@ -309,32 +385,50 @@ function renderIngredients() {
           onclick: () => {
             state.ingredients = state.ingredients.filter((i) => i !== item);
             changed();
-            renderIngredients();
+            renderFridge();
           },
-        }),
-      ),
-    );
-  });
-  $("#ingredient-list").replaceChildren(...rows);
-  $("#ingredient-empty").hidden = rows.length > 0;
+        })),
+    ),
+  );
+}
+
+function renderFridge() {
+  $("#today").textContent = formatDay(localDay(), "");
+  $("#ingredient-list").replaceChildren(...sortByExpiry(state.ingredients).map(ingredientCard));
+  renderFridgeStatus();
 }
 
 function confirmIngredients() {
   state.ingredients = state.ingredients.filter((i) => i.name.trim());
-  renderIngredients();
-  if (state.ingredients.length === 0) return showMessage("재료를 한 개 이상 추가해 주세요.");
+  if (state.ingredients.length === 0) {
+    renderFridge();
+    return showMessage("재료를 한 개 이상 추가해 주세요.");
+  }
   if (state.ingredients.length > 100) return showMessage("재료는 100개까지 가능해요.");
   state.reviewed = true;
   save();
-  showTab("conditions");
+  renderFridge();
+  showMessage("재료를 확인했어요. 이제 식단을 만들 수 있어요.", "info");
 }
 
-// ---------- 3. 조건 ----------
+/** 식단을 만들기 전에는 재료 확인을 건너뛸 수 없어요. */
+function needsReview() {
+  if (state.reviewed && state.ingredients.length > 0) return false;
+  showTab("fridge");
+  showMessage(state.ingredients.length
+    ? "먼저 재료 목록을 확인하고 '확인 완료'를 눌러 주세요."
+    : "먼저 재료를 추가해 주세요.");
+  return true;
+}
+
+// ---------- 3. 조건과 만들기 ----------
 
 const form = $("#conditions-form");
+const myForm = $("#my-form");
 
 function fillConditions() {
   for (const key of Object.keys(DEFAULT_CONDITIONS)) form.elements[key].value = state.conditions[key] ?? "";
+  for (const key of ["allergies", "dislikes"]) myForm.elements[key].value = state.conditions[key] ?? "";
 }
 
 function readConditions() {
@@ -351,31 +445,57 @@ function readConditions() {
   save();
 }
 
+function loadingInfo(conditions) {
+  const line = (label, text, kind) => el("div", { className: "line" },
+    el("span", { textContent: label }), el("span", { className: `chip ${kind}`, textContent: text }));
+  const first = soonest().map((item) => item.name);
+  return [
+    conditions.allergies.trim() && line("알레르기 제외", conditions.allergies.trim(), "expired"),
+    conditions.dislikes.trim() && line("싫어하는 음식", conditions.dislikes.trim(), ""),
+    first.length > 0 && line("먼저 사용", first.slice(0, 3).join(", "), "soon"),
+  ].filter(Boolean);
+}
+
+async function makePlan(conditions, loadingText) {
+  await flushDraft();
+  const plan = await api(
+    "/api/plan",
+    {
+      startDate: localDay(),
+      ingredients: state.ingredients.map(({ name, quantity, expiry }) => ({ name, quantity, expiry })),
+      conditions,
+    },
+    loadingText,
+    loadingInfo(conditions),
+  );
+  state.plan = { ...plan, conditions: { allergies: conditions.allergies } };
+  state.checked = [];
+  openedMeal = null;
+  save();
+}
+
 async function generate(event) {
   event.preventDefault();
   readConditions();
   showMessage("");
-  if (!state.reviewed || state.ingredients.length === 0) {
-    showTab("ingredients");
-    return showMessage("먼저 재료 목록을 확인하고 '확인 완료'를 눌러 주세요.");
-  }
+  if (needsReview()) return;
   try {
-    await flushDraft();
-    const startDate = localDay();
-    const allergies = state.conditions.allergies;
-    const plan = await api(
-      "/api/plan",
-      {
-        startDate,
-        ingredients: state.ingredients.map(({ name, quantity, expiry }) => ({ name, quantity, expiry })),
-        conditions: state.conditions,
-      },
-      "식단을 짜고 있어요… 몇 분 걸릴 수 있어요.",
-    );
-    state.plan = { ...plan, conditions: { allergies } };
-    if (offline) save();
-    renderPlan();
+    await makePlan(state.conditions, "식단을 짜고 있어요");
     showTab("plan");
+  } catch (error) {
+    showMessage(error.message);
+  }
+}
+
+async function generateToday() {
+  showMessage("");
+  if (needsReview()) return;
+  if (state.plan?.days.some((day) => day.date >= localDay()) &&
+      !confirm("지금 식단과 장보기 체크가 오늘 한 끼로 바뀌어요. 계속할까요?")) return;
+  try {
+    await makePlan(todayConditions(state.conditions), "오늘 한 끼를 고르고 있어요");
+    openedMeal = { day: 0, meal: 0 };
+    showTab("meal");
   } catch (error) {
     showMessage(error.message);
   }
@@ -383,48 +503,280 @@ async function generate(event) {
 
 // ---------- 4. 식단 ----------
 
-function renderMeal(meal) {
-  const list = (items) => (items.length ? items.join(", ") : "없음");
-  return el(
-    "article",
-    { className: "meal" },
-    el("h4", { textContent: `${meal.slot} · ${meal.name}` }),
-    el("p", { className: "meta", textContent: meal.cookMinutes ? `조리 시간 약 ${meal.cookMinutes}분` : "조리 시간 정보 없음" }),
-    ...meal.warnings.map((text) => el("p", { className: "warning", textContent: text })),
-    el("p", {}, el("strong", { textContent: "사용 재료: " }), list(meal.usedIngredients)),
-    el("p", {}, el("strong", { textContent: "사야 할 재료: " }), list(meal.missingIngredients)),
-    el("ol", {}, ...meal.steps.map((step) => el("li", { textContent: step }))),
-  );
+const note = (className, textContent) => el("p", { className, textContent });
+const KCAL_NOTE = "칼로리는 AI가 추정한 1인분 값이라 실제와 다를 수 있어요.";
+
+/** 알레르기 경고는 식단과 메뉴 화면의 맨 위에 둬요. */
+function allergyWarnings(plan) {
+  const allergies = plan.conditions?.allergies?.trim();
+  return [
+    allergies && note("warning", `알레르기(${allergies}) 제외로 만든 식단이에요. AI는 틀릴 수 있으니 재료와 가공식품 성분표를 꼭 직접 확인하세요.`),
+    allergiesChanged(plan, state.conditions.allergies) &&
+      note("message", "알레르기 설정이 바뀌었어요. 이 식단에는 반영되지 않았으니 새로 만들어 주세요."),
+  ];
+}
+
+const shortDay = (day) => formatDay(day, "").replace(/^\d+월 /, "");
+
+function planSubtitle(plan) {
+  const short = (day) => day.slice(5).replace("-", ".");
+  const [first, last] = [plan.days[0].date, plan.days.at(-1).date];
+  return `${short(first)}${first === last ? "" : ` – ${short(last)}`} · 하루 ${plan.days[0].meals.length}끼`;
+}
+
+function mealRow(meal, position) {
+  return el("button", {
+    type: "button",
+    className: "meal-row",
+    onclick: () => {
+      openedMeal = position;
+      showTab("meal");
+    },
+  },
+  el("span", {}, el("span", { className: "slot", textContent: meal.slot }), el("strong", { textContent: meal.name })),
+  el("span", { className: "right" },
+    el("span", { className: "muted", textContent: kcalText(meal.kcal) || (meal.cookMinutes ? `${meal.cookMinutes}분` : "") }),
+    meal.warnings.length > 0 && el("span", { className: "chip soon", textContent: "주의" })));
 }
 
 function renderPlan() {
   const root = $("#plan");
   const { plan } = state;
-  if (!plan) {
-    root.replaceChildren(el("p", { className: "hint", textContent: "아직 만든 식단이 없어요." }));
+  const create = (textContent, className) => el("button", { type: "button", className, textContent, onclick: () => showTab("conditions") });
+  if (!plan?.days.length) {
+    root.replaceChildren(el("h1", { textContent: "이번 주 식단" }), note("card sub", "아직 만든 식단이 없어요."), create("식단 만들기", "primary wide"));
     return;
   }
   const today = localDay();
   const { expired = [], allergens = [] } = plan.excluded ?? {};
-  const shopping = [...new Set(plan.days.flatMap((d) => d.meals.flatMap((m) => m.missingIngredients)))];
-  const allergies = plan.conditions?.allergies?.trim();
-  const note = (className, textContent) => el("p", { className, textContent });
+  const shopping = shoppingList(plan, state.ingredients, today);
+  const extra = [
+    allergens.length > 0 && note("", `알레르기 때문에 제외한 재료: ${allergens.join(", ")}`),
+    expired.length > 0 && note("", `유통기한이 지나 제외한 재료: ${expired.join(", ")}`),
+    plan.notes && note("", plan.notes),
+  ].filter(Boolean);
   root.replaceChildren(
     ...[
-      allergies && note("warning", `알레르기(${allergies}) 제외로 만든 식단이에요. AI는 틀릴 수 있으니 재료와 가공식품 성분표를 꼭 직접 확인하세요.`),
-      plan.days[0]?.date < today && note("warning", "지난 날짜에 만든 식단이에요. 새로 만들어 주세요."),
-      allergens.length > 0 && note("hint", `알레르기 때문에 제외한 재료: ${allergens.join(", ")}`),
-      expired.length > 0 && note("hint", `유통기한이 지나 제외한 재료: ${expired.join(", ")}`),
-      plan.notes && note("hint", plan.notes),
-      shopping.length > 0 && note("hint", `장보기 목록: ${shopping.join(", ")}`),
-      ...plan.days.flatMap((day) => [el("h3", { textContent: formatDay(day.date, today) }), ...day.meals.map(renderMeal)]),
+      el("h1", { textContent: "이번 주 식단" }),
+      note("sub", planSubtitle(plan)),
+      ...allergyWarnings(plan),
+      plan.days.at(-1).date < today && note("warning", "지난 날짜에 만든 식단이에요. 새로 만들어 주세요."),
+      ...plan.days.flatMap((day, d) => {
+        const total = dayKcal(day);
+        return [
+          el("h2", {
+            className: "label",
+            textContent: [day.date === today && "오늘", shortDay(day.date), total && kcalText(total)].filter(Boolean).join(" · "),
+          }),
+          el("div", { className: "card meals" }, ...day.meals.map((meal, m) => mealRow(meal, { day: d, meal: m }))),
+        ];
+      }),
+      plan.days.some((day) => day.meals.some((meal) => kcalText(meal.kcal))) && note("sub", KCAL_NOTE),
+      extra.length > 0 && el("details", { className: "card" }, el("summary", { textContent: "제외한 재료·참고" }), ...extra),
+      shopping.length > 0 && el("button", {
+        type: "button", className: "primary wide", textContent: `장보기 ${shopping.length}개 보기`, onclick: () => showTab("shopping"),
+      }),
+      create("새 식단 만들기", "outline wide"),
     ].filter(Boolean),
+  );
+}
+
+// ---------- 5. 메뉴 상세 ----------
+
+function shopRow(name) {
+  return el("div", { className: "shop" }, ...shopLinks(name).map(({ label, store, url }) =>
+    el("a", { className: store, href: url, target: "_blank", rel: "noopener noreferrer", textContent: `${label} ↗` })));
+}
+
+function markMissing(item) {
+  const owned = state.ingredients.filter((i) => findOwned(item.name, [i]));
+  removed.push(...owned);
+  state.ingredients = state.ingredients.filter((i) => !owned.includes(i));
+  save();
+  renderMeal();
+  showMessage(`'${item.name}'을(를) 냉장고에서 빼고 장보기에 담았어요. 다시 누르면 되돌려요.`, "info");
+}
+
+function markOwned(name) {
+  if (state.ingredients.length >= 100) return showMessage("재료는 100개까지 가능해요.");
+  const previous = removed.filter((item) => findOwned(name, [item]));
+  removed = removed.filter((item) => !previous.includes(item));
+  state.ingredients.push(...(previous.length ? previous : [makeIngredient({ name: name.slice(0, 40) })]));
+  save();
+  renderMeal();
+  showMessage(`'${name}'을(를) 냉장고에 담았어요.`, "info");
+}
+
+function renderMeal() {
+  const root = $("#meal");
+  const day = state.plan?.days[openedMeal?.day];
+  const meal = day?.meals[openedMeal.meal];
+  if (!meal) {
+    root.replaceChildren();
+    return;
+  }
+  const { have, missing } = mealIngredients(meal, state.ingredients);
+  const toggle = (label, chip, onclick, description) => el("button", { type: "button", className: "have-row", onclick, title: description },
+    el("span", {}, label), chip);
+  const kcal = kcalText(meal.kcal);
+  root.replaceChildren(
+    ...[
+      el("h1", { textContent: meal.name }),
+      note("sub", [`${shortDay(day.date)} ${meal.slot}`, meal.cookMinutes && `${meal.cookMinutes}분`, kcal && `1인분 ${kcal}`].filter(Boolean).join(" · ")),
+      ...allergyWarnings(state.plan),
+      ...meal.warnings.map((text) => note("warning", text)),
+      el("h2", { className: "label", textContent: `있는 재료 ${have.length}` }),
+      have.length > 0
+        ? el("div", { className: "card" }, ...have.map((item) => toggle(
+          `✅ ${[item.name, item.quantity].filter(Boolean).join(" ")}`,
+          expiryChip(item), () => markMissing(item), "없음으로 바꾸기")))
+        : note("card sub", "냉장고에 있는 재료가 없어요."),
+      el("h2", { className: "label", textContent: `없는 재료 ${missing.length}` }),
+      ...missing.map((name) => el("div", { className: "card" },
+        toggle(`❌ ${name}`, el("span", { className: "chip", textContent: day.date < localDay() ? "없음" : "장보기에 담김" }),
+          () => markOwned(name), "있음으로 바꾸기"),
+        shopRow(name))),
+      note("sub", "눌러서 있음/없음을 바꿀 수 있어요. 물·소금·후추·설탕·식용유는 있다고 봐요."),
+      el("details", { className: "card" },
+        el("summary", {}, el("strong", { textContent: "조리법 보기" })),
+        el("ol", {}, ...meal.steps.map((step) => el("li", { textContent: step })))),
+      kcal && note("sub", KCAL_NOTE),
+    ].filter(Boolean),
+  );
+}
+
+// ---------- 6. 장보기 ----------
+
+const currentShopping = () => shoppingList(state.plan, state.ingredients, localDay());
+
+function renderShopping() {
+  const items = currentShopping();
+  $("#shopping-list").replaceChildren(...items.map((item) => {
+    const checked = state.checked.includes(item.name);
+    const card = el("li", { className: checked ? "checked" : "" });
+    card.append(
+      el("label", { className: "check" },
+        el("input", {
+          type: "checkbox",
+          checked,
+          onchange: (event) => {
+            state.checked = state.checked.filter((name) => name !== item.name);
+            if (event.target.checked) state.checked.push(item.name);
+            card.className = event.target.checked ? "checked" : "";
+            save();
+          },
+        }),
+        el("span", { textContent: item.name }),
+        el("span", { className: "muted", textContent: `${item.count}끼` })),
+      shopRow(item.name),
+    );
+    return card;
+  }));
+  $("#shopping-empty").hidden = items.length > 0;
+  $("#shopping-actions").hidden = items.length === 0;
+  $("#share-text").hidden = true;
+}
+
+/** 아직 체크하지 않은 항목만 내보내요. */
+function remainingText() {
+  const left = currentShopping().filter((item) => !state.checked.includes(item.name));
+  if (!left.length) {
+    showMessage("모두 체크했어요. 보낼 항목이 없어요.", "info");
+    return null;
+  }
+  return shareText(left);
+}
+
+async function copyList() {
+  const text = remainingText();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    showMessage("장보기 목록을 복사했어요.", "info");
+  } catch {
+    // http 접속처럼 클립보드를 쓸 수 없는 환경
+    $("#share-text").value = text;
+    $("#share-text").hidden = false;
+    $("#share-text").select();
+    showMessage("자동으로 복사하지 못했어요. 아래 목록을 길게 눌러 복사해 주세요.", "info");
+  }
+}
+
+async function shareList() {
+  const text = remainingText();
+  if (!text) return;
+  if (!navigator.share) return copyList();
+  try {
+    await navigator.share({ text });
+  } catch (error) {
+    if (error.name !== "AbortError") await copyList();
+  }
+}
+
+// ---------- 7. 마이 ----------
+
+const providerNames = { google: "Google", kakao: "카카오", naver: "네이버" };
+
+function renderMy() {
+  const { name, provider, ai } = account;
+  $("#my-name").textContent = name ? `${name} 님` : "마이";
+  $("#my-provider").textContent = provider ? `${providerNames[provider]} 로그인` : offline ? "로그인 없는 예시 모드" : "";
+  let left = offline ? "제한 없음" : "-";
+  let hint = "";
+  if (ai) {
+    if (!ai.enabled) left = "이용 중지";
+    else if (ai.unlimited) left = "제한 없음";
+    else left = `${ai.remaining} / ${ai.limit}회`;
+    if (ai.shared) hint = "오늘 냉털 전체 이용 한도 때문에 남은 횟수가 줄었어요.";
+    else if (!ai.unlimited && ai.enabled) hint = "한국 시간 자정에 초기화돼요.";
+  }
+  $("#my-ai").textContent = left;
+  $("#my-ai-note").textContent = hint;
+  $("#my-ai-note").hidden = !hint;
+
+  let usage = "";
+  if (ai && !ai.enabled) usage = "AI 이용이 중지되어 있어요.";
+  else if (ai && !ai.unlimited) usage = `오늘 남은 AI 횟수 ${ai.remaining}회 · 만들 때 1회 사용 (알레르기 검사에 걸리면 1회 더)`;
+  for (const node of document.querySelectorAll("[data-ai-hint]")) node.textContent = usage;
+}
+
+/** AI 를 쓴 뒤 남은 횟수만 다시 읽어요. 실패해도 화면은 그대로 둬요. */
+async function refreshUsage() {
+  if (!accountId) return;
+  try {
+    const status = await requestJson("/api/status");
+    if (status.accountId !== accountId) return;
+    account.ai = status.ai;
+    renderMy();
+  } catch {
+    // 다음 상태 확인 때 갱신돼요.
+  }
+}
+
+// ---------- 예시 식단 (AI 호출 없음) ----------
+
+function renderSample() {
+  $("#sample").replaceChildren(
+    el("p", {}, el("span", { className: "chip", textContent: "예시" }), " ",
+      el("span", { className: "muted", textContent: "실제 AI 결과가 아니라 미리 만든 예시예요." })),
+    ...SAMPLE_PLAN.days.flatMap((day, index) => [
+      el("h2", { className: "label", textContent: `${index === 0 ? "첫째" : "둘째"} 날 · ${kcalText(dayKcal(day))}` }),
+      ...day.meals.map((meal) => el("details", { className: "card" },
+        el("summary", {},
+          el("span", {}, el("span", { className: "slot", textContent: meal.slot }), el("strong", { textContent: meal.name })),
+          el("span", { className: "muted", textContent: kcalText(meal.kcal) })),
+        note("muted", `${meal.cookMinutes}분 · 있는 재료: ${meal.usedIngredients.join(", ")}` +
+          (meal.missingIngredients.length ? ` · 살 재료: ${meal.missingIngredients.join(", ")}` : "")),
+        el("ol", {}, ...meal.steps.map((step) => el("li", { textContent: step }))))),
+    ]),
+    note("sub", KCAL_NOTE),
   );
 }
 
 // ---------- 화면 연결 ----------
 
 for (const button of document.querySelectorAll("[data-tab]")) button.onclick = () => showTab(button.dataset.tab);
+for (const button of document.querySelectorAll("[data-go]")) button.onclick = () => showTab(button.dataset.go);
 
 for (const selector of ["#camera-input", "#file-input"]) {
   $(selector).onchange = async (event) => {
@@ -434,7 +786,6 @@ for (const selector of ["#camera-input", "#file-input"]) {
   };
 }
 $("#recognize").onclick = recognize;
-$("#skip-photo").onclick = () => showTab("ingredients");
 $("#cancel").onclick = () => controller?.abort();
 
 $("#add-form").onsubmit = (event) => {
@@ -446,34 +797,50 @@ $("#add-form").onsubmit = (event) => {
   $("#add-name").value = "";
   showMessage("");
   changed();
-  renderIngredients();
+  renderFridge();
 };
 $("#confirm-ingredients").onclick = confirmIngredients;
 $("#clear-ingredients").onclick = () => {
   if (!confirm("재료 목록을 모두 지울까요?")) return;
   state.ingredients = [];
   changed();
-  renderIngredients();
+  renderFridge();
 };
 
 form.oninput = readConditions;
 form.onsubmit = generate;
+myForm.oninput = () => {
+  state.conditions = { ...state.conditions, allergies: myForm.elements.allergies.value, dislikes: myForm.elements.dislikes.value };
+  save();
+};
+myForm.onsubmit = (event) => event.preventDefault();
+$("#today-meal").onclick = generateToday;
+$("#share-list").onclick = shareList;
+$("#copy-list").onclick = copyList;
+$("#show-sample").onclick = () => {
+  sampleOpen = !sampleOpen;
+  $("#sample").hidden = !sampleOpen;
+  $("#show-sample").textContent = sampleOpen ? "예시 접기" : "예시 식단 구경하기";
+};
+renderSample();
 
 // ---------- 로그인 ----------
 
-const providerNames = { google: "Google", kakao: "카카오", naver: "네이버" };
 const statusLabels = { pending: "승인 대기", approved: "승인됨", rejected: "거절됨", blocked: "차단됨" };
 const gateMessages = {
-  pending: "가입 신청이 접수됐어요. 관리자가 승인하면 사용할 수 있어요.",
+  pending: "관리자가 승인하면 바로 쓸 수 있어요. 그동안 예시를 둘러보세요.",
   blocked: "이 계정은 차단됐어요. 이용 문의는 관리자에게 해 주세요.",
   rejected: "가입 신청이 거절됐어요. 이용 문의는 관리자에게 해 주세요.",
 };
 
 function drawState() {
   fillConditions();
-  renderIngredients();
+  renderFridge();
   renderPlan();
-  showTab(state.plan ? "plan" : state.ingredients.length ? "ingredients" : "photo");
+  renderMeal();
+  renderShopping();
+  renderMy();
+  showTab(state.plan ? "plan" : "fridge");
 }
 
 function clearAccount() {
@@ -484,6 +851,9 @@ function clearAccount() {
   offline = false;
   initialized = false;
   state = parseState(null);
+  account = {};
+  openedMeal = null;
+  removed = [];
   photos.forEach((photo) => URL.revokeObjectURL(photo.url));
   photos = [];
   renderPhotos();
@@ -493,20 +863,35 @@ function clearAccount() {
   $("#usage-totals").textContent = "";
 }
 
+const gateHeadings = {
+  pending: "가입 신청이 접수됐어요",
+  blocked: "이용할 수 없는 계정이에요",
+  rejected: "가입이 거절됐어요",
+};
+
 function showGate(status, message = "") {
   $("#app").hidden = true;
   $("#admin").hidden = true;
   $("#login").hidden = false;
-  $("#providers").hidden = status.authenticated || status.locked;
-  $("#check-approval").hidden = status.status !== "pending";
-  $("#login-heading").textContent = statusLabels[status.status] ?? "소셜 로그인";
-  $("#login-message").textContent = message;
-  $("#login-message").hidden = !message;
+  const pending = status.status === "pending";
+  $("#providers").hidden = Boolean(status.authenticated || status.locked);
+  $("#check-approval").hidden = !pending;
+  $("#gate-account").hidden = !status.authenticated;
+  // 첫 관리자는 승인 대기 상태에서 회원 관리로 들어가 본인을 승인해요.
+  $("#gate-admin").hidden = !status.admin || isAdminPage;
+  $("#home-link").hidden = !isAdminPage;
+  $("#login-heading").textContent = gateHeadings[status.status] ?? "냉장고 속 재료로 오늘 뭐 먹지?";
+  $("#login-message").textContent = message || "사진 한 장이면 식단을 짜드려요.";
+  // 승인 전에는 예시를 둘러볼 수 있어요. 대기 중이면 바로 보여줘요.
+  const visitor = !isAdminPage && !status.authenticated;
+  $("#show-sample").hidden = !visitor;
+  $("#sample").hidden = !(!isAdminPage && pending) && !(visitor && sampleOpen);
 }
 
 function showApp(status) {
   $("#login").hidden = true;
   $("#app").hidden = false;
+  renderMy();
   maxPhotos = status.maxPhotos ?? maxPhotos;
   $("#max-photos").textContent = String(maxPhotos);
   const banner = $("#banner");
@@ -553,10 +938,10 @@ async function checkStatus() {
     }
     accountId = status.accountId ?? null;
     offline = status.authRequired === false;
+    account = { name: status.name, provider: status.provider, ai: status.ai };
     $("#logout").hidden = !accountId;
     $("#delete-account").hidden = !accountId;
-    $("#admin-link").hidden = !status.admin || isAdminPage;
-    $("#home-link").hidden = !isAdminPage;
+    $("#admin-link").hidden = !status.admin;
     if (isAdminPage && status.admin) {
       $("#login").hidden = true;
       $("#admin").hidden = false;
@@ -583,7 +968,6 @@ async function checkStatus() {
     }
   } catch (error) {
     clearAccount();
-    for (const selector of ["#logout", "#delete-account", "#admin-link"]) $(selector).hidden = true;
     showGate({ locked: true }, error.message);
     $("#check-approval").hidden = false;
   }
@@ -691,8 +1075,7 @@ for (const button of document.querySelectorAll("[data-provider]")) {
   };
 }
 
-async function endAccount(path) {
-  const button = path === "/api/logout" ? $("#logout") : $("#delete-account");
+async function endAccount(path, button) {
   button.disabled = true;
   try {
     if (path === "/api/logout") await flushDraft();
@@ -707,10 +1090,16 @@ async function endAccount(path) {
   }
 }
 
-$("#logout").onclick = () => endAccount("/api/logout");
-$("#delete-account").onclick = () => {
-  if (confirm("회원 탈퇴 시 재료, 조건과 마지막 식단을 삭제해요. 탈퇴할까요?")) endAccount("/api/account/delete");
-};
+for (const selector of ["#logout", "#gate-logout"]) {
+  $(selector).onclick = (event) => endAccount("/api/logout", event.currentTarget);
+}
+for (const selector of ["#delete-account", "#gate-delete"]) {
+  $(selector).onclick = (event) => {
+    if (confirm("회원 탈퇴 시 재료, 조건, 마지막 식단과 장보기 체크를 삭제해요. 탈퇴할까요?")) {
+      endAccount("/api/account/delete", event.currentTarget);
+    }
+  };
+}
 $("#check-approval").onclick = refreshStatus;
 $("#refresh-admin").onclick = refreshStatus;
 
