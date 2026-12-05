@@ -140,7 +140,8 @@ function showTab(name) {
   if (name === "plan") renderPlan();
   if (name === "meal") renderMeal();
   if (name === "shopping") renderShopping();
-  if (name === "conditions") fillConditions();
+  // 조건, 마이, 요청 칸은 같은 저장값이라 화면을 바꿀 때마다 다시 채워요.
+  fillConditions();
   if (name === "my") renderMy();
   window.scrollTo(0, 0);
 }
@@ -515,17 +516,13 @@ function fillConditions() {
   $("#today-request").value = state.conditions.notes ?? "";
 }
 
-function readConditions() {
-  const value = (key) => form.elements[key].value;
-  const number = (key, fallback) => (value(key) === "" ? fallback : Number(value(key)));
-  state.conditions = {
-    allergies: value("allergies"),
-    dislikes: value("dislikes"),
-    notes: value("notes"),
-    maxMinutes: number("maxMinutes", null),
-    days: number("days", DEFAULT_CONDITIONS.days),
-    mealsPerDay: number("mealsPerDay", DEFAULT_CONDITIONS.mealsPerDay),
-  };
+const NUMBER_FIELDS = ["maxMinutes", "days", "mealsPerDay"];
+
+/** 고친 칸 하나만 저장해요. 폼 전체를 읽으면 오래된 칸이 최신 값(알레르기 등)을 덮어써요. */
+function editCondition({ target }) {
+  const { name, value } = target;
+  const next = !NUMBER_FIELDS.includes(name) ? value : value === "" ? DEFAULT_CONDITIONS[name] : Number(value);
+  state.conditions = { ...state.conditions, [name]: next };
   save();
 }
 
@@ -559,7 +556,6 @@ async function requestPlan(conditions, loadingText, extra) {
 
 async function generate(event) {
   event.preventDefault();
-  readConditions();
   showMessage("");
   if (needsReview()) return;
   try {
@@ -1070,12 +1066,9 @@ $("#clear-ingredients").onclick = () => {
   renderFridge();
 };
 
-form.oninput = readConditions;
+form.oninput = editCondition;
 form.onsubmit = generate;
-myForm.oninput = () => {
-  state.conditions = { ...state.conditions, allergies: myForm.elements.allergies.value, dislikes: myForm.elements.dislikes.value };
-  save();
-};
+myForm.oninput = editCondition;
 myForm.onsubmit = (event) => event.preventDefault();
 $("#today-meal").onclick = generateToday;
 // 조건 화면의 '추가 요청'과 같은 저장값이에요.
