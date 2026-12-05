@@ -20,7 +20,7 @@ function fakeElement(name = "") {
 
 const nodes = new Map();
 const $ = (selector) => nodes.get(selector) ?? nodes.set(selector, fakeElement()).get(selector);
-const tabs = Object.fromEntries(["fridge", "plan", "my"].map((tab) => [tab, Object.assign(fakeElement(), { dataset: { tab } })]));
+const tabs = Object.fromEntries(["fridge", "plan", "my", "shopping"].map((tab) => [tab, Object.assign(fakeElement(), { dataset: { tab } })]));
 const openConditions = Object.assign(fakeElement(), { dataset: { go: "conditions" } });
 
 const saved = [];
@@ -284,4 +284,50 @@ test("마이에서 지난 식단을 볼 수 있고, '다른 메뉴'는 지난 �
   tabs.my.onclick();
   assert.equal(count(), 2);
   assert.match(textOf($("#history").children[1]), /파전/);
+});
+
+test("장보기 상품 조회에 계정 헤더를 보내고 조건을 바꾸면 이전 응답을 표시하지 않아요", async (t) => {
+  await reviewedList("계란");
+  const plan = planOn(localDay());
+  plan.days[0].meals[0].missingIngredients = ["두부"];
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (path, options) => {
+    if (path === "/api/plan") return Promise.resolve({ status: 200, json: async () => plan });
+    if (path !== "/api/shopping/product") return originalFetch(path, options);
+    return new Promise((resolve) => requests.push({ options, resolve }));
+  });
+  await makePlan();
+  tabs.shopping.onclick();
+
+  const list = $("#shopping-list");
+  const select = find(list, (node) => node.ariaLabel === "두부 검색 조건");
+  const lookup = button(list, "상품 찾기");
+  const result = find(list, (node) => node.ariaLive === "polite");
+  const initialMessage = result.textContent;
+  select.value = "price";
+  const first = lookup.onclick();
+  assert.equal(lookup.disabled, true);
+  const [{ options, resolve }] = requests;
+  assert.equal(options.method, "POST");
+  assert.equal(options.headers["X-Fridge-Account"], status.accountId);
+  assert.deepEqual(JSON.parse(options.body), { name: "두부", preference: "price" });
+
+  select.value = "organic";
+  select.onchange();
+  assert.equal(options.signal.aborted, true);
+  const response = { status: 200, json: async () => ({
+    configured: true, product: { name: "유기농 두부", price: 3200, inStock: true, url: "https://example.com/tofu" },
+  }) };
+  resolve(response);
+  await first;
+  assert.equal(result.textContent, initialMessage);
+  assert.equal(result.children.length, 0);
+  assert.equal(lookup.disabled, false);
+
+  const second = lookup.onclick();
+  assert.deepEqual(JSON.parse(requests[1].options.body), { name: "두부", preference: "organic" });
+  requests[1].resolve(response);
+  await second;
+  assert.deepEqual(result.children.slice(0, 3).map((node) => node.textContent), ["유기농 두부", "3,200원", "재고 있음"]);
 });

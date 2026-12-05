@@ -1039,14 +1039,7 @@ function shoppingProduct(name) {
     lookup.disabled = true;
     result.textContent = "상품 정보를 불러오고 있어요.";
     try {
-      const response = await fetch("/api/shopping/product", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, preference }),
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error("Lookup failed");
-      const { configured, product } = await response.json();
+      const { configured, product } = await postJson("/api/shopping/product", { name, preference }, controller.signal);
       if (controller.signal.aborted) return;
       if (!product) {
         result.replaceChildren(configured ? "조건에 맞는 상품을 찾지 못했어요." : "상품 가격 조회가 설정되지 않았어요.", shopRow(searchName));
@@ -1376,9 +1369,10 @@ async function requestJson(path, options) {
   return data;
 }
 
-function postJson(path, body) {
+function postJson(path, body, signal) {
   return requestJson(path, {
     method: "POST", headers: { "Content-Type": "application/json", ...accountHeaders() }, body: JSON.stringify(body),
+    signal,
   });
 }
 
