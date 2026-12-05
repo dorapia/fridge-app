@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>냉털 - 냉장고 털기 식단</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>냉털</h1>
+    <p>냉장고 속 재료로 식단 짜기</p>
+  </header>
+
+  <nav aria-label="단계">
+    <button type="button" data-tab="photo">1 사진</button>
+    <button type="button" data-tab="ingredients">2 재료 확인</button>
+    <button type="button" data-tab="conditions">3 조건</button>
+    <button type="button" data-tab="plan">4 식단</button>
+  </nav>
+
+  <main>
+    <p id="banner" class="banner" hidden></p>
+    <p id="message" class="message" role="alert" hidden></p>
+
+    <section data-panel="photo">
+      <h2>냉장고 사진</h2>
+      <p class="hint">여러 장을 올리면 더 정확해요. 최대 <span id="max-photos">5</span>장.</p>
+      <div class="row">
+        <label class="button">사진 찍기
+          <input id="camera-input" type="file" accept="image/*" capture="environment" class="visually-hidden">
+        </label>
+        <label class="button">사진 고르기
+          <input id="file-input" type="file" accept="image/*" multiple class="visually-hidden">
+        </label>
+      </div>
+      <ul id="photos" class="photos"></ul>
+      <button type="button" id="recognize" class="primary" disabled>재료 인식하기</button>
+      <button type="button" id="skip-photo" class="link">사진 없이 직접 입력</button>
+    </section>
+
+    <section data-panel="ingredients" hidden>
+      <h2>재료 확인</h2>
+      <p class="hint">사진에서 놓치거나 잘못 본 재료가 있을 수 있어요. 고치고, 지우고, 추가해 주세요. 유통기한은 선택 사항이에요.</p>
+      <ul id="ingredient-list" class="ingredients"></ul>
+      <p id="ingredient-empty" class="hint">아직 재료가 없어요.</p>
+      <form id="add-form" class="row">
+        <input id="add-name" type="text" maxlength="40" placeholder="재료 이름 (예: 양파)" aria-label="추가할 재료 이름" autocomplete="off">
+        <button type="submit">추가</button>
+      </form>
+      <button type="button" id="confirm-ingredients" class="primary">이 목록으로 확인 완료</button>
+      <button type="button" id="clear-ingredients" class="link">목록 모두 지우기</button>
+    </section>
+
+    <section data-panel="conditions" hidden>
+      <h2>식사 조건</h2>
+      <form id="conditions-form">
+        <label>알레르기 (절대 제외)
+          <input name="allergies" type="text" maxlength="200" placeholder="쉼표로 구분 (예: 땅콩, 새우)">
+        </label>
+        <label>싫어하는 음식
+          <input name="dislikes" type="text" maxlength="200" placeholder="예: 가지, 고수">
+        </label>
+        <label>최대 조리 시간 (분)
+          <input name="maxMinutes" type="number" inputmode="numeric" min="5" max="240" placeholder="비우면 제한 없음">
+        </label>
+        <div class="row">
+          <label>일수
+            <input name="days" type="number" inputmode="numeric" min="1" max="7" required>
+          </label>
+          <label>하루 끼니 수
+            <input name="mealsPerDay" type="number" inputmode="numeric" min="1" max="4" required>
+          </label>
+        </div>
+        <label>추가 요청
+          <textarea name="notes" rows="3" maxlength="500" placeholder="예: 국물 요리 하나는 꼭, 아이와 함께 먹어요"></textarea>
+        </label>
+        <button type="submit" id="generate" class="primary">식단 만들기</button>
+      </form>
+    </section>
+
+    <section data-panel="plan" hidden>
+      <h2>식단</h2>
+      <div id="plan"></div>
+    </section>
+
+    <div id="loading" class="loading" role="status" hidden>
+      <div class="spinner"></div>
+      <p id="loading-text"></p>
+      <button type="button" id="cancel">취소</button>
+    </div>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
