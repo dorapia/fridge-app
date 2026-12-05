@@ -37,7 +37,7 @@ app.listen(port, host, (error) => {
     console.error(`서버를 시작하지 못했어요: ${error.message}`);
     process.exit(1);
   }
-  console.log(`냉털 서버: http://localhost:${port}`);
+  console.log(`집밥노트 서버: http://localhost:${port}`);
   if (mock) console.log("모의(MOCK) 모드: 실제 API를 호출하지 않아요.");
   else if (!client) console.log("ANTHROPIC_API_KEY 가 없어요. .env 를 설정하거나 `npm run mock` 으로 실행하세요.");
   if (allowLan) {

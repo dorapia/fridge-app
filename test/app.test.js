@@ -68,7 +68,7 @@ describe("endpoints (mock)", () => {
       maxPhotos: 5,
     });
     const page = await fetch(base);
-    assert.match(await page.text(), /냉털/);
+    assert.match(await page.text(), /집밥노트/);
     assert.match(page.headers.get("content-security-policy"), /default-src 'self'/);
     for (const path of ["/app.js", "/lib.js", "/style.css"]) assert.equal((await fetch(base + path)).status, 200);
     for (const path of ["/.env", "/server.js", "/..%2fserver.js"]) assert.notEqual((await fetch(base + path)).status, 200);

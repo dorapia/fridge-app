@@ -2,7 +2,7 @@
   "name": "fridge-app",
   "version": "0.1.0",
   "private": true,
-  "description": "냉털 - 냉장고 사진으로 식단 짜기 (개인 연습용)",
+  "description": "집밥노트 - 냉장고 재료로 함께 식단 짜기 (개인 연습용)",
   "type": "module",
   "main": "server.js",
   "scripts": {
