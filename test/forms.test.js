@@ -1,13 +1,16 @@
-// public/app.js 를 가짜 화면에서 실행해, 같은 저장값을 쓰는 입력칸들이 서로를 덮어쓰지 않는지 봐요.
+// public/app.js 를 가짜 화면에서 실행해, 입력칸의 저장과 재료 확인, 식단을 바꾸기 전의 확인창을 봐요.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import { localDay } from "../public/lib.js";
 
 function fakeElement(name = "") {
   const fields = new Map();
   const element = {
-    name, value: "", textContent: "", className: "", hidden: false, dataset: {}, options: [],
-    append() {}, replaceChildren() {}, setAttribute() {}, removeAttribute() {}, scrollIntoView() {},
+    name, value: "", textContent: "", className: "", hidden: false, dataset: {}, options: [], children: [],
+    append(...nodes) { this.children.push(...nodes); },
+    replaceChildren(...nodes) { this.children = nodes; },
+    setAttribute() {}, removeAttribute() {}, scrollIntoView() {},
   };
   element.elements = new Proxy({}, {
     get: (_, key) => fields.get(key) ?? fields.set(key, fakeElement(key)).get(key),
@@ -23,6 +26,13 @@ const openConditions = Object.assign(fakeElement(), { dataset: { go: "conditions
 const saved = [];
 const stored = { ingredients: [], conditions: { allergies: "땅콩, 새우", dislikes: "", notes: "" }, reviewed: false, plan: null };
 const status = { authRequired: true, authenticated: true, status: "approved", accountId: "me" };
+const planRequests = [];
+const confirms = [];
+let answer = true;
+let nextPlanDate = localDay();
+const planOn = (date) => ({
+  days: [{ date, meals: [{ slot: "저녁", name: "계란찜", usedIngredients: [], missingIngredients: [], steps: [], warnings: [] }] }],
+});
 
 Object.assign(globalThis, {
   location: { pathname: "/", search: "" },
@@ -34,7 +44,15 @@ Object.assign(globalThis, {
     createElement: () => fakeElement(),
     addEventListener() {},
   },
+  confirm: (message) => {
+    confirms.push(message);
+    return answer;
+  },
   fetch: async (path, options = {}) => {
+    if (path === "/api/plan") {
+      planRequests.push(JSON.parse(options.body));
+      return { status: 200, json: async () => planOn(nextPlanDate) };
+    }
     if (path === "/api/state" && options.method === "POST") saved.push(JSON.parse(options.body));
     return { status: 200, json: async () => (path === "/api/status" ? status : path === "/api/state" ? stored : {}) };
   },
@@ -102,4 +120,111 @@ test("숫자 칸은 숫자로 저장하고 비우면 기본값이에요", async 
   type(form, "maxMinutes", "");
   conditions = await lastSaved();
   assert.deepEqual([conditions.days, conditions.maxMinutes], [3, null]);
+});
+
+const find = (node, match) => {
+  if (!node || typeof node !== "object") return null;
+  if (match(node)) return node;
+  for (const child of node.children) {
+    const found = find(child, match);
+    if (found) return found;
+  }
+  return null;
+};
+const card = () => $("#ingredient-list").children[0];
+const field = (match) => find(card(), match);
+const enter = (input, value) => {
+  input.value = value;
+  input.oninput({ target: input });
+};
+const addIngredient = (name) => {
+  $("#add-name").value = name;
+  $("#add-form").onsubmit({ preventDefault() {} });
+};
+const lastState = async () => {
+  await sleep(300);
+  return saved.at(-1);
+};
+/** 재료 하나만 두고 '확인 완료'까지 해요. */
+const reviewedList = async (name) => {
+  answer = true;
+  $("#clear-ingredients").onclick();
+  addIngredient(name);
+  $("#confirm-ingredients").onclick();
+  assert.equal((await lastState()).reviewed, true);
+};
+const makePlan = async () => {
+  confirms.length = 0;
+  planRequests.length = 0;
+  await form.onsubmit({ preventDefault() {} });
+};
+
+test("확인한 목록은 유통기한만 고치면 다시 확인하지 않고, 새 날짜를 식단에 보내요", async () => {
+  await reviewedList("계란");
+  for (const expiry of ["2000-01-01", "", "2999-01-01"]) {
+    enter(field((node) => node.type === "date"), expiry);
+    const state = await lastState();
+    assert.deepEqual([state.reviewed, state.ingredients[0].expiry, state.ingredients[0].estimated], [true, expiry, undefined]);
+    assert.equal($("#review").hidden, true);
+  }
+  await makePlan();
+  assert.equal(planRequests[0].ingredients[0].expiry, "2999-01-01");
+});
+
+test("'예상 기한 넣기'도 유통기한만 바꾸므로 확인한 상태를 지켜요", async () => {
+  await reviewedList("두부");
+  enter(field((node) => node.type === "date"), "");
+  field((node) => node.className === "estimate").onclick();
+  const state = await lastState();
+  assert.deepEqual([state.reviewed, state.ingredients[0].estimated], [true, true]);
+});
+
+test("이름·수량을 고치거나 재료를 더하고 지우면 다시 확인해요", async () => {
+  const edits = {
+    이름: () => enter(field((node) => node.ariaLabel === "재료 이름"), "메추리알"),
+    수량: () => enter(field((node) => node.ariaLabel === "수량"), "2개"),
+    추가: () => addIngredient("우유"),
+    삭제: () => field((node) => node.textContent === "삭제").onclick(),
+  };
+  for (const [label, edit] of Object.entries(edits)) {
+    await reviewedList("계란");
+    edit();
+    assert.equal((await lastState()).reviewed, false, label);
+  }
+});
+
+test("확인하지 않은 목록은 유통기한을 고쳐도 확인한 것으로 바뀌지 않아요", async () => {
+  await reviewedList("계란");
+  addIngredient("우유");
+  enter(field((node) => node.type === "date"), "2999-01-01");
+  assert.equal((await lastState()).reviewed, false);
+});
+
+test("앞으로의 식단이 없거나 지난 식단만 있으면 묻지 않고 만들어요", async () => {
+  await reviewedList("계란");
+  nextPlanDate = "2000-01-01";
+  await makePlan(); // 앞 테스트에서 만든 식단을 지난 식단으로 바꿔요.
+  nextPlanDate = localDay();
+  await makePlan();
+  assert.deepEqual([confirms.length, planRequests.length], [0, 1]);
+});
+
+test("앞으로의 식단이 있으면 AI 호출 전에 묻고, 취소하면 아무것도 바꾸지 않아요", async () => {
+  await reviewedList("계란");
+  answer = true;
+  await makePlan(); // 오늘 끼니가 있는 식단을 만들어 둬요.
+  await sleep(300);
+  const before = saved.length;
+  const shown = $("#plan").children;
+  answer = false;
+  await makePlan();
+  await sleep(300);
+  assert.equal(confirms.length, 1);
+  assert.match(confirms[0], /직접 넣은 끼니 포함.*새 식단으로 바뀌/);
+  assert.deepEqual([planRequests.length, saved.length], [0, before]);
+  assert.equal($("#plan").children, shown);
+
+  answer = true;
+  await makePlan();
+  assert.deepEqual([confirms.length, planRequests.length], [1, 1]);
 });

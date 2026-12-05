@@ -364,8 +364,9 @@ function renderFridgeStatus() {
   $("#open-photo").className = empty ? "primary wide" : "outline wide";
 }
 
-function changed() {
-  state.reviewed = false;
+/** review: false 는 유통기한만 바꾼 경우예요. 확인한 재료(이름·수량)는 그대로예요. */
+function changed({ review = true } = {}) {
+  if (review) state.reviewed = false;
   save();
   renderFridgeStatus();
 }
@@ -394,7 +395,7 @@ function ingredientCard(item) {
         if (key !== "quantity") delete item.estimated;
         drawSummary();
         drawEstimate();
-        changed();
+        changed({ review: key !== "expiry" });
       },
     });
   // 예상 기한 안내, 또는 비어 있을 때 채우는 버튼
@@ -411,7 +412,7 @@ function ingredientCard(item) {
           date.value = item.expiry;
           drawSummary();
           drawEstimate();
-          changed();
+          changed({ review: false });
         },
       }));
     }
@@ -558,6 +559,9 @@ async function generate(event) {
   event.preventDefault();
   showMessage("");
   if (needsReview()) return;
+  // AI 를 부르기 전에 물어요. 취소하면 식단도 AI 횟수도 그대로예요.
+  if (state.plan?.days.some((day) => day.date >= localDay()) &&
+      !confirm("기존 식단(직접 넣은 끼니 포함)이 새 식단으로 바뀌어요. 계속할까요?")) return;
   try {
     const { conditions } = state;
     const plan = await requestPlan(conditions, "식단을 짜고 있어요");
