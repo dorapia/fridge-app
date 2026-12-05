@@ -53,22 +53,80 @@ let counter = 0;
 // crypto.randomUUID 는 http LAN 접속에서는 쓸 수 없어요.
 export const newId = () => `${Date.now().toString(36)}-${(counter++).toString(36)}`;
 
-export function makeIngredient({ name = "", quantity = "", expiry = "", confidence = "high" } = {}) {
-  return { id: newId(), name: String(name), quantity: String(quantity), expiry: String(expiry), confidence };
+export function makeIngredient({ name = "", quantity = "", expiry = "", confidence = "high", estimated = false } = {}) {
+  return {
+    id: newId(), name: String(name), quantity: String(quantity), expiry: String(expiry), confidence,
+    // 예상 표시는 날짜가 있을 때만 의미가 있어요.
+    ...(estimated === true && expiry && { estimated: true }),
+  };
 }
+
+const sameKey = (name) => name.replace(/\s+/g, "").toLowerCase();
 
 /** 기존 목록(사용자 수정분)은 유지하고 새 이름만 더해요. */
 export function mergeIngredients(existing, found) {
-  const key = (name) => name.replace(/\s+/g, "").toLowerCase();
-  const seen = new Set(existing.map((i) => key(i.name)));
+  const seen = new Set(existing.map((i) => sameKey(i.name)));
   const merged = [...existing];
   for (const item of found) {
-    if (!item.name || seen.has(key(item.name))) continue;
-    seen.add(key(item.name));
+    if (!item.name || seen.has(sameKey(item.name))) continue;
+    seen.add(sameKey(item.name));
     merged.push(makeIngredient(item));
   }
   return merged;
 }
+
+/** "우유, 계란, 두부" 를 나눠요. 이미 있거나 겹치는 이름은 duplicates, 40자를 넘으면 tooLong. */
+export function splitNames(text, existing = []) {
+  const seen = new Set(existing.map((i) => sameKey(i.name)));
+  const result = { names: [], duplicates: [], tooLong: [] };
+  for (const name of String(text).split(/[,，、\n]+/).map((part) => part.trim()).filter(Boolean)) {
+    if (name.length > 40) result.tooLong.push(name);
+    else if (seen.has(sameKey(name))) result.duplicates.push(name);
+    else {
+      seen.add(sameKey(name));
+      result.names.push(name);
+    }
+  }
+  return result;
+}
+
+export const removeIngredients = (ingredients, ids) => ({
+  left: ingredients.filter((item) => !ids.has(item.id)),
+  used: ingredients.filter((item) => ids.has(item.id)),
+});
+
+// ---------- 예상 보관 기간 ----------
+
+// 오늘 사서 보관한다고 보고, 출처에 나온 범위의 가장 짧은 날수만 써요. 출처에 없는 식품은 넣지 않아요.
+// foodsafety.gov Cold Food Storage Chart (계란·고기·해산물), USDA FSIS Cooking for Groups (두부·유제품),
+// Texas A&M AgriLife "Storing Vegetables" (채소. 양파·감자·고구마는 서늘한 실온 기준)
+const STORAGE_DAYS = new Map(
+  [
+    [30, "버터"],
+    [21, "계란 달걀"],
+    [14, "양파 고구마"],
+    [7, "두부 우유 요거트 요구르트 소시지 베이컨 대파 파 쪽파 마늘 당근 양배추 무 상추 셀러리 파슬리 감자"],
+    [3, "돼지고기 삼겹살 목살 소고기 쇠고기 새우 조개 바지락 햄 애호박 오이 가지 파프리카 피망 고추 풋고추 청양고추 브로콜리 콜리플라워 아스파라거스"],
+    [1, "닭고기 닭가슴살 닭다리 다짐육 다진돼지고기 다진소고기 다진쇠고기 생선 오징어 시금치 버섯 느타리버섯 새송이버섯 팽이버섯 표고버섯 양송이버섯 옥수수"],
+  ].flatMap(([days, names]) => names.split(" ").map((name) => [name, days])),
+);
+
+/** 이름이 정확히 아는 식품일 때만 날수를, 모르면 null. ("냉동 새우", "두유" 는 모르는 식품) */
+export const estimateDays = (name) => STORAGE_DAYS.get(String(name).replace(/\s+/g, "")) ?? null;
+
+export function estimatedExpiry(name, today) {
+  const days = estimateDays(name);
+  return days === null ? "" : shiftDay(today, days);
+}
+
+/** 직접 넣은 기한이 항상 우선이에요. 비어 있고 아는 식품이면 예상 기한을 채워요. */
+export function withExpiry(item, today) {
+  const expiry = item.expiry ? "" : estimatedExpiry(item.name, today);
+  return expiry ? { ...item, expiry, estimated: true } : item;
+}
+
+export const expiryWarning = ({ name, estimated }) =>
+  `'${name}'은(는) 이 날짜에는 ${estimated ? "예상 보관 기간이" : "유통기한이"} 지나요.`;
 
 function isPlan(plan) {
   return (
@@ -285,7 +343,7 @@ function expiryWarnings(meal, date, ingredients) {
   return meal.usedIngredients
     .map((name) => findOwned(name, ingredients))
     .filter((owned) => owned?.expiry && owned.expiry < date)
-    .map((owned) => `'${owned.name}'은(는) 이 날짜에는 유통기한이 지나요.`);
+    .map(expiryWarning);
 }
 
 /**

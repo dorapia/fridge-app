@@ -73,10 +73,14 @@
         </div>
         <ul id="ingredient-list" class="list"></ul>
         <p id="ingredient-empty" class="card sub">아직 재료가 없어요. 사진을 찍거나 직접 추가해 주세요.</p>
+        <h2 class="label">자주 쓰는 재료</h2>
+        <div id="quick-add" class="quick"></div>
         <form id="add-form" class="row">
-          <input id="add-name" type="text" maxlength="40" placeholder="재료 이름 (예: 양파)" aria-label="추가할 재료 이름" autocomplete="off">
+          <input id="add-name" type="text" maxlength="500" placeholder="예: 우유, 계란, 두부" aria-label="추가할 재료 이름 (쉼표로 여러 개)" autocomplete="off">
           <button type="submit" class="outline">추가</button>
         </form>
+        <p id="add-status" class="sub" role="status"></p>
+        <p class="sub">쉼표로 여러 개를 한 번에 넣을 수 있어요. 흔한 재료는 오늘 사서 보관한다고 보고 기한을 <strong>예상</strong>으로 채워요(냉장, 양파·감자·고구마는 서늘한 실온). 실제 포장 기한과 다를 수 있으니 눌러서 고치세요.</p>
         <button type="button" id="open-photo" class="outline wide" data-go="photo">사진으로 채우기</button>
         <div id="fridge-actions">
           <label class="request">요청 (선택)

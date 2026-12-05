@@ -1,3 +1,4 @@
+import { expiryWarning } from "../public/lib.js";
 import { findViolations, matchAllergies, parseAllergies } from "./allergy.js";
 import { addDays } from "./dates.js";
 import { AppError } from "./errors.js";
@@ -180,7 +181,7 @@ function shapePlan(result, { dates, slots, inventory, maxMinutes }) {
             continue;
           }
           used.push(name);
-          if (owned.expiry && owned.expiry < date) warnings.push(`'${owned.name}'은(는) 이 날짜에는 유통기한이 지나요.`);
+          if (owned.expiry && owned.expiry < date) warnings.push(expiryWarning(owned));
         }
         const cookMinutes = Number.isInteger(meal.cookMinutes) && meal.cookMinutes > 0 ? meal.cookMinutes : null;
         if (maxMinutes && cookMinutes > maxMinutes) warnings.push(`설정한 최대 조리 시간(${maxMinutes}분)을 넘어요.`);
@@ -201,7 +202,8 @@ export async function createPlan(client, { startDate, ingredients, conditions },
   const allergies = parseAllergies(conditions.allergies);
 
   // 유통기한이 이미 지난 재료는 모델에게 보내지 않아요.
-  const expired = ingredients.filter((i) => i.expiry && i.expiry < startDate).map((i) => i.name);
+  const expired = ingredients.filter((i) => i.expiry && i.expiry < startDate)
+    .map((i) => (i.estimated ? `${i.name}(예상 기한)` : i.name));
   const inventory = ingredients.filter((i) => !i.expiry || i.expiry >= startDate);
   if (inventory.length === 0) throw new AppError(400, "유통기한이 남은 재료가 없어요. 재료 목록을 확인해 주세요.");
   const allergenItems = inventory.filter((i) => matchAllergies(i.name, allergies).length > 0).map((i) => i.name);

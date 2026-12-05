@@ -6,6 +6,7 @@ import {
   dayKcal,
   deletedMessage,
   encodeWithinLimit,
+  estimateDays,
   expiryStatus,
   findOwned,
   formatDay,
@@ -17,12 +18,15 @@ import {
   parseState,
   placeOptions,
   placeSuggestion,
+  removeIngredients,
   responseError,
   shareText,
   shopLinks,
   shoppingList,
   sortByExpiry,
+  splitNames,
   todayConditions,
+  withExpiry,
 } from "./lib.js";
 
 // 모델·사용자 문자열은 항상 textContent / value 로만 넣어요. innerHTML 은 쓰지 않아요.
@@ -46,6 +50,9 @@ let openedMeal = null; // { day, meal } 식단 안의 위치, 또는 { suggestio
 let choice = { date: "", slot: "" }; // 추천을 넣을 자리
 let removed = []; // 메뉴 화면에서 삭제한 재료. 다시 "있음"으로 담으면 수량·기한까지 되돌려요.
 let sampleOpen = false;
+let cooked = null; // '요리했어요'에서 체크한 재료 id. 열지 않았으면 null
+// 자주 쓰는 재료
+const QUICK = ["계란", "두부", "양파", "대파", "우유", "김치", "감자", "당근", "애호박", "마늘", "돼지고기", "닭고기"];
 const isAdminPage = location.pathname === "/admin";
 const isPrivacyPage = location.pathname === "/privacy";
 
@@ -126,6 +133,8 @@ function showTab(name) {
     else button.removeAttribute("aria-current");
   }
   showMessage("");
+  cooked = null;
+  $("#add-status").textContent = "";
   // 다른 화면에서 바뀐 내용을 반영해요.
   if (name === "fridge") renderFridge();
   if (name === "plan") renderPlan();
@@ -328,7 +337,7 @@ const soonest = () => {
 
 function expiryChip(item) {
   const status = expiryStatus(item.expiry, localDay());
-  return status && el("span", { className: `chip ${status.level}`, textContent: status.label });
+  return status && el("span", { className: `chip ${status.level}`, textContent: `${item.estimated ? "예상 " : ""}${status.label}` });
 }
 
 /** 재료 목록은 그대로 두고 안내와 버튼만 다시 그려요. (입력 중에 포커스를 잃지 않게) */
@@ -337,8 +346,14 @@ function renderFridgeStatus() {
   const urgent = soonest().filter((item) => item.name.trim());
   const expired = state.ingredients.filter((item) => expiryStatus(item.expiry, today)?.level === "expired");
   const notes = [];
-  if (urgent.length) notes.push(`곧 기한이 끝나요: ${urgent.map((item) => item.name).join(", ")}. 먼저 써보세요.`);
+  const named = (items) => items.map((item) => (item.estimated ? `${item.name}(예상)` : item.name)).join(", ");
+  if (urgent.length) notes.push(`곧 기한이 끝나요: ${named(urgent)}. 먼저 써보세요.`);
   if (expired.length) notes.push(`기한이 지난 재료 ${expired.length}개는 식단에서 빼요.`);
+  const guessed = expired.filter((item) => item.estimated);
+  if (guessed.length) {
+    notes.push(`${guessed.map((item) => item.name).join(", ")}은(는) 예상 기한이에요. 상태와 포장을 확인하고, 괜찮으면 날짜를 고치세요.`);
+  }
+  renderQuickAdd();
   $("#soon").textContent = notes.join(" ");
   $("#soon").hidden = !notes.length;
   const empty = state.ingredients.length === 0;
@@ -370,12 +385,40 @@ function ingredientCard(item) {
       value: item[key],
       oninput: (event) => {
         item[key] = event.target.value;
-        if (key === "name") item.confidence = "high";
+        if (key === "name") {
+          item.confidence = "high";
+          // 이름이 바뀌면 이전 이름의 예상 기한은 버려요.
+          if (item.estimated) item.expiry = date.value = "";
+        }
+        if (key !== "quantity") delete item.estimated;
         drawSummary();
+        drawEstimate();
         changed();
       },
     });
+  // 예상 기한 안내, 또는 비어 있을 때 채우는 버튼
+  const estimate = el("div");
+  const drawEstimate = () => {
+    const children = [];
+    if (item.estimated) {
+      children.push(note("sub", "예상 기한이에요. 실제 포장 기한과 다를 수 있어요. 날짜를 고치면 직접 넣은 기한이 돼요."));
+    } else if (!item.expiry && estimateDays(item.name) !== null) {
+      children.push(el("button", {
+        type: "button", className: "estimate", textContent: "예상 기한 넣기 (오늘 산 경우)",
+        onclick: () => {
+          Object.assign(item, withExpiry(item, localDay()));
+          date.value = item.expiry;
+          drawSummary();
+          drawEstimate();
+          changed();
+        },
+      }));
+    }
+    estimate.replaceChildren(...children);
+  };
+  const date = input("expiry", { type: "date" });
   drawSummary();
+  drawEstimate();
   return el("li", { className: "ingredient" },
     el("details", {},
       summary,
@@ -383,7 +426,7 @@ function ingredientCard(item) {
         input("name", { type: "text", maxLength: 40, ariaLabel: "재료 이름", placeholder: "재료 이름" }),
         input("quantity", { type: "text", maxLength: 30, className: "quantity", ariaLabel: "수량", placeholder: "수량" })),
       el("div", { className: "row" },
-        el("label", {}, "유통기한 (선택)", input("expiry", { type: "date" })),
+        el("label", {}, "유통기한 (선택)", date),
         el("button", {
           type: "button",
           textContent: "삭제",
@@ -393,8 +436,41 @@ function ingredientCard(item) {
             renderFridge();
           },
         })),
+      estimate,
     ),
   );
+}
+
+/** 이름들을 넣고 무엇이 들어갔는지 입력창 아래에 알려요. 넣지 못한 이름은 돌려줘요. */
+function addIngredients(text) {
+  const { names, duplicates, tooLong } = splitNames(text, state.ingredients);
+  const room = Math.max(0, 100 - state.ingredients.length);
+  const added = names.slice(0, room);
+  const today = localDay();
+  state.ingredients.push(...added.map((name) => makeIngredient(withExpiry({ name }, today))));
+  if (added.length) {
+    showMessage("");
+    changed();
+    renderFridge();
+  }
+  $("#add-status").textContent = [
+    added.length && `넣었어요: ${added.join(", ")}.`,
+    duplicates.length && `이미 있어요: ${duplicates.join(", ")}.`,
+    names.length > room && "재료는 100개까지 가능해요.",
+    tooLong.length && "이름은 40자까지예요.",
+  ].filter(Boolean).join(" ");
+  return [...names.slice(room), ...tooLong];
+}
+
+function renderQuickAdd() {
+  $("#quick-add").replaceChildren(...QUICK.map((name) => {
+    const owned = Boolean(findOwned(name, state.ingredients));
+    return el("button", {
+      type: "button", textContent: owned ? `✓ ${name}` : `+ ${name}`, disabled: owned,
+      ariaLabel: owned ? `${name} 있음` : `${name} 추가`,
+      onclick: () => addIngredients(name),
+    });
+  }));
 }
 
 function renderFridge() {
@@ -472,7 +548,7 @@ async function requestPlan(conditions, loadingText, extra) {
     "/api/plan",
     {
       startDate: localDay(),
-      ingredients: state.ingredients.map(({ name, quantity, expiry }) => ({ name, quantity, expiry })),
+      ingredients: state.ingredients.map(({ name, quantity, expiry, estimated }) => ({ name, quantity, expiry, estimated })),
       conditions,
       ...extra,
     },
@@ -731,6 +807,59 @@ function markOwned(name) {
   showMessage(`'${name}'을(를) 냉장고에 담았어요.`, "info");
 }
 
+function finishCooking(past) {
+  const { left, used } = removeIngredients(state.ingredients, cooked);
+  state.ingredients = left;
+  removed.push(...used);
+  cooked = null;
+  save();
+  renderMeal();
+  showMessage(`냉장고에서 지웠어요: ${used.map((item) => item.name).join(", ")}.${past ? "" : " 남은 식단에 필요하면 장보기에 담겨요."}`, "info");
+}
+
+/** 다 쓴 재료만 골라 지워요. 처음에는 아무것도 체크하지 않아요. */
+function cookedSection(items, past) {
+  if (!cooked) {
+    return el("button", {
+      type: "button", className: "outline wide", textContent: "요리했어요",
+      onclick: () => {
+        cooked = new Set();
+        renderMeal();
+        $("#cooked").scrollIntoView({ block: "nearest" });
+      },
+    });
+  }
+  const confirmButton = el("button", { type: "button", className: "primary wide", onclick: () => finishCooking(past) });
+  const update = () => {
+    const count = items.filter((item) => cooked.has(item.id)).length;
+    confirmButton.disabled = count === 0;
+    confirmButton.textContent = count ? `${count}개 냉장고에서 지우기` : "다 쓴 재료를 체크하세요";
+  };
+  update();
+  return el("div", { className: "card", id: "cooked" },
+    el("h2", { textContent: "다 쓴 재료가 있나요?" }),
+    note("sub", "체크한 것만 냉장고에서 지워요. 남은 재료는 그대로 두세요."),
+    ...items.map((item) => el("label", { className: "check" },
+      el("input", {
+        type: "checkbox", checked: cooked.has(item.id),
+        onchange: (event) => {
+          if (event.target.checked) cooked.add(item.id);
+          else cooked.delete(item.id);
+          update();
+        },
+      }),
+      el("span", { textContent: [item.name, item.quantity].filter(Boolean).join(" ") }),
+      expiryChip(item))),
+    confirmButton,
+    el("button", {
+      type: "button", className: "outline wide", textContent: "취소",
+      onclick: () => {
+        cooked = null;
+        renderMeal();
+      },
+    }));
+}
+
 function renderMeal() {
   const root = $("#meal");
   const suggestion = openedMeal?.suggestion ? currentSuggestion() : null;
@@ -745,6 +874,8 @@ function renderMeal() {
   }
   const { have, missing } = mealIngredients(meal, state.ingredients);
   const past = day.date < localDay();
+  // 같은 이름이 여러 개면 모두 보여줘요.
+  const usable = state.ingredients.filter((item) => have.some((owned) => findOwned(owned.name, [item])));
   // 추천은 식단에 넣기 전까지 장보기에 담기지 않아요.
   const listed = !suggestion && !past;
   // 추천에서 넣은 끼니는 그 끼니에 적용한 알레르기를 따로 가져요.
@@ -778,6 +909,7 @@ function renderMeal() {
         el("summary", {}, el("strong", { textContent: "조리법 보기" })),
         el("ol", {}, ...meal.steps.map((step) => el("li", { textContent: step })))),
       kcal && note("sub", KCAL_NOTE),
+      usable.length > 0 && cookedSection(usable, !listed),
       suggestion && placeCard(suggestion),
     ].filter(Boolean),
   );
@@ -928,14 +1060,7 @@ $("#cancel").onclick = () => controller?.abort();
 
 $("#add-form").onsubmit = (event) => {
   event.preventDefault();
-  const name = $("#add-name").value.trim();
-  if (!name) return;
-  if (state.ingredients.length >= 100) return showMessage("재료는 100개까지 가능해요.");
-  state.ingredients.push(makeIngredient({ name }));
-  $("#add-name").value = "";
-  showMessage("");
-  changed();
-  renderFridge();
+  $("#add-name").value = addIngredients($("#add-name").value).join(", ");
 };
 $("#confirm-ingredients").onclick = confirmIngredients;
 $("#clear-ingredients").onclick = () => {

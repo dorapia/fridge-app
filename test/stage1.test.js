@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import {
   SAMPLE_PLAN, allergiesChanged, dayKcal, expiryStatus, findOwned, kcalText, mealIngredients, parseState,
-  deletedMessage, placeOptions, placeSuggestion, searchTerm, shareText, shopLinks, shoppingList, sortByExpiry, todayConditions,
+  deletedMessage, estimateDays, estimatedExpiry, removeIngredients, splitNames, withExpiry, placeOptions, placeSuggestion, searchTerm, shareText, shopLinks, shoppingList, sortByExpiry, todayConditions,
 } from "../public/lib.js";
 import { createPlan } from "../src/claude.js";
 import { createMockClient } from "../src/mock.js";
@@ -266,6 +266,83 @@ describe("written request", () => {
     // 모델이 요청 문장을 따라가도 서버 검사가 막아요.
     name = "땅콩 두부조림";
     await assert.rejects(createPlan(client, input), /알레르기/);
+  });
+});
+
+describe("easy ingredient input", () => {
+  test("splits a comma list and reports what it skips", () => {
+    assert.deepEqual(splitNames("우유, 계란，두부、 대파\n양파,,  "), { names: ["우유", "계란", "두부", "대파", "양파"], duplicates: [], tooLong: [] });
+    const long = "가".repeat(41);
+    assert.deepEqual(splitNames(`우 유, 두부, 두부, ${long}`, [item("우유"), item("대파")]),
+      { names: ["두부"], duplicates: ["우 유", "두부"], tooLong: [long] });
+    assert.deepEqual(splitNames(" , ").names, []);
+  });
+
+  test("estimates only known fresh foods", () => {
+    for (const [name, days] of [["계란", 21], ["달걀", 21], ["두부", 7], ["우유", 7], ["대파", 7], ["양파", 14], ["감자", 7],
+      ["애호박", 3], ["돼지고기", 3], ["닭고기", 1], ["다진 돼지고기", 1], ["버섯", 1]]) {
+      assert.equal(estimateDays(name), days, name);
+    }
+    for (const name of ["김치", "치즈", "냉동 새우", "두부면", "두유", "콩나물", "toString", "__proto__", ""]) {
+      assert.equal(estimateDays(name), null, name);
+    }
+    assert.equal(estimatedExpiry("두부", "2026-12-28"), "2027-01-04");
+    assert.equal(estimatedExpiry("김치", TODAY), "");
+  });
+
+  test("a date the user wrote always wins over the estimate", () => {
+    assert.deepEqual(withExpiry({ name: "두부" }, TODAY), { name: "두부", expiry: "2026-12-11", estimated: true });
+    assert.deepEqual(withExpiry({ name: "두부", expiry: "2026-12-05" }, TODAY), { name: "두부", expiry: "2026-12-05" });
+    assert.deepEqual(withExpiry({ name: "김치" }, TODAY), { name: "김치" });
+  });
+
+  test("the estimate mark survives saving and loading, and only with a date", () => {
+    const list = [{ ...item("두부", "2026-12-11"), estimated: true }, item("우유", "2026-12-11"), { ...item("김치"), estimated: true }];
+    const marks = (ingredients) => ingredients.map((i) => i.estimated === true);
+    const draft = validateDraft({ ingredients: list, conditions: {} });
+    assert.deepEqual(marks(draft.ingredients), [true, false, false]);
+    assert.deepEqual(marks(parseState(JSON.stringify(draft)).ingredients), [true, false, false]);
+    assert.deepEqual(marks(parseState(JSON.stringify({ ingredients: [{ name: "두부", estimated: "yes", expiry: TODAY }] })).ingredients), [false]);
+  });
+
+  test("plans leave out passed estimates and say the date was an estimate", async () => {
+    const body = {
+      startDate: TODAY, conditions: { days: 2, mealsPerDay: 1 },
+      ingredients: [
+        { ...item("우유", "2026-12-03"), estimated: true }, item("계란", "2026-12-03"),
+        { ...item("두부", TODAY), estimated: true }, item("대파", TODAY),
+      ],
+    };
+    const input = validatePlanRequest(body, new Date(2026, 11, 4, 12));
+    const calls = [];
+    const client = { beta: { messages: { stream: (params) => {
+      calls.push(params);
+      const meals = [{ name: "두부국", usedIngredients: ["두부", "대파"], missingIngredients: [], steps: ["끓여요."], cookMinutes: 10, kcal: 300 }];
+      return { finalMessage: async () => ({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({
+        days: [{ date: TODAY, meals }, { date: "2026-12-05", meals }], notes: "",
+      }) }] }) };
+    } } } };
+    const plan = await createPlan(client, input);
+    assert.deepEqual(plan.excluded.expired, ["우유(예상 기한)", "계란"]);
+    assert.deepEqual(plan.days[1].meals[0].warnings,
+      ["'두부'은(는) 이 날짜에는 예상 보관 기간이 지나요.", "'대파'은(는) 이 날짜에는 유통기한이 지나요."]);
+    assert.doesNotMatch(calls[0].messages[0].content[0].text, /estimated|우유|계란/);
+
+    const suggestion = { id: "s1", date: TODAY, conditions: { allergies: "" }, meal: meal({ usedIngredients: ["두부"] }) };
+    const placed = placeSuggestion(null, suggestion, {
+      date: "2026-12-05", slot: "저녁", today: TODAY, allergies: "", ingredients: input.ingredients,
+    });
+    assert.deepEqual(placed.days[0].meals[0].warnings, ["'두부'은(는) 이 날짜에는 예상 보관 기간이 지나요."]);
+  });
+});
+
+describe("after cooking", () => {
+  test("removes only the checked items, even with the same name", () => {
+    const fridge = [{ id: "a", name: "두부" }, { id: "b", name: "두부" }, { id: "c", name: "대파" }];
+    const result = removeIngredients(fridge, new Set(["a"]));
+    assert.deepEqual([result.left.map((i) => i.id), result.used.map((i) => i.id)], [["b", "c"], ["a"]]);
+    assert.deepEqual(removeIngredients(fridge, new Set()).left, fridge);
+    assert.equal(fridge.length, 3);
   });
 });
 

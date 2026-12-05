@@ -92,6 +92,7 @@ function cleanIngredients(ingredients, draft = false) {
     if (expiry !== "" && parseDay(expiry) === null) throw bad(`'${name}'의 유통기한이 올바르지 않아요.`);
     return {
       name, quantity: text(item.quantity, LIMITS.quantity, "수량"), expiry,
+      ...(item.estimated === true && expiry && { estimated: true }),
       ...(draft && { confidence: item.confidence === "low" ? "low" : "high" }),
     };
   });
