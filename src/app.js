@@ -176,6 +176,57 @@ export function createApp({
     next();
   });
 
+  app.post("/api/shopping/product", express.json({ limit: "2kb" }), async (req, res) => {
+    const { name, preference } = req.body ?? {};
+    if (typeof name !== "string" || !["price", "quality", "organic"].includes(preference)) {
+      throw new AppError(400, "재료와 검색 조건을 확인해 주세요.");
+    }
+    const suffix = { price: "", quality: " 프리미엄", organic: " 유기농" }[preference];
+    const keyword = name.trim() + suffix;
+    if (!name.trim() || keyword.trim().length < 2 || keyword.length > 100) {
+      throw new AppError(400, "검색어는 2~100자로 입력해 주세요.");
+    }
+    const key = process.env.APICK_API_KEY?.trim();
+    if (!key) return res.json({ configured: false, product: null });
+
+    const body = new FormData();
+    body.set("keyword", keyword);
+    let results;
+    try {
+      const response = await fetch("https://apick.app/rest/coupang_product", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}` },
+        body,
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) throw new Error("Shopping provider error");
+      results = await response.json();
+      if (!results?.data || results.error || results.data.error || results.result?.error ||
+          results.success === false || results.data.success === false || results.api?.success === false) {
+        throw new Error("Shopping provider failed to return results");
+      }
+    } catch {
+      throw new AppError(502, "상품 정보를 불러오지 못했어요.");
+    }
+    const candidates = (Array.isArray(results.data.candidates) ? results.data.candidates : []).filter((item) =>
+      typeof item?.title === "string" && item.title.trim() &&
+      typeof item.url === "string" && /^https:\/\/www\.coupang\.com\/vp\/products\/\d+(?:[?#]|$)/i.test(item.url));
+    const stockRank = (item) => item.is_in_stock === true ? 0 : item.is_in_stock === false ? 2 : 1;
+    const price = (item) => Number.isSafeInteger(item.price_won) && item.price_won > 0 ? item.price_won : null;
+    candidates.sort((a, b) => stockRank(a) - stockRank(b) ||
+      (preference === "price" ? (price(a) ?? Infinity) - (price(b) ?? Infinity) : 0));
+    const item = candidates[0];
+    return res.json({
+      configured: true,
+      product: item ? {
+        name: item.title,
+        url: item.url,
+        price: price(item),
+        inStock: typeof item.is_in_stock === "boolean" ? item.is_in_stock : null,
+      } : null,
+    });
+  });
+
   app.get("/api/state", async (req, res) => {
     if (!req.member) throw new AppError(404, "없는 주소예요.");
     res.json(await accounts.draft(req.member.id));

@@ -70,6 +70,10 @@ npm test
 
 ## 환경 변수와 Vercel
 
+장보기 상품 조회에는 [에이픽 쿠팡 상품 조회 API](https://apick.app/dev_guide/coupang_product)를 사용해요. 에이픽에서 발급받은 키를 서버 환경 변수 `APICK_API_KEY`에 저장하세요. Vercel에서는 Production에 추가한 뒤 재배포하고, 로컬에서는 `npm start`가 읽는 `.env`에 추가하세요. `npm run mock`에서 실제 상품 조회를 점검하려면 키를 실행 환경에 주입하세요.
+
+식단 → 장보기에서 재료별로 **상품 찾기**를 누르면 에이픽이 반환한 쿠팡 상품명, 표시 가격, 재고 상태를 보여줘요. 조회 건당 포인트가 차감될 수 있어요. 가격 낮은순은 반환된 후보 내에서 적용하고, 유기농·프리미엄은 검색어로 적용해요. 배송지와 옵션에 따른 재고 및 결제금액은 판매처에서 확인할 수 있어요.
+
 Vercel 프로젝트의 Framework Preset은 **Express**예요. 설정은 **Settings → Environment Variables**의 Production에 넣고 비밀 값은 Sensitive로 지정하세요. Preview에서 로그인 테스트를 하려면 별도 고정 주소와 콜백, 별도 데이터베이스와 환경 변수를 설정하세요. 임시 배포 URL은 운영 OAuth 콜백에 등록하지 마세요.
 
 | 환경 변수 | 값 |

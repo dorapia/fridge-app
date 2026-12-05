@@ -1022,30 +1022,81 @@ function renderMeal() {
 // ---------- 6. 장보기 ----------
 
 const currentShopping = () => shoppingList(state.plan, state.ingredients, localDay());
+const shoppingConditions = { price: "가격 낮은순", quality: "프리미엄 검색", organic: "유기농 검색" };
+
+function shoppingProduct(name) {
+  const initialMessage = "상품 찾기를 눌러 가격을 확인하세요.";
+  const result = el("div", { className: "shopping-result", ariaLive: "polite", textContent: initialMessage });
+  let request;
+  const select = el("select", { ariaLabel: `${name} 검색 조건` },
+    ...Object.entries(shoppingConditions).map(([value, label]) => el("option", { value, textContent: label })));
+  const lookup = el("button", { type: "button", className: "outline", textContent: "상품 찾기", onclick: async () => {
+    request?.abort();
+    const controller = new AbortController();
+    request = controller;
+    const preference = select.value;
+    const searchName = name + ({ price: "", quality: " 프리미엄", organic: " 유기농" }[preference]);
+    lookup.disabled = true;
+    result.textContent = "상품 정보를 불러오고 있어요.";
+    try {
+      const response = await fetch("/api/shopping/product", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, preference }),
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("Lookup failed");
+      const { configured, product } = await response.json();
+      if (controller.signal.aborted) return;
+      if (!product) {
+        result.replaceChildren(configured ? "조건에 맞는 상품을 찾지 못했어요." : "상품 가격 조회가 설정되지 않았어요.", shopRow(searchName));
+        return;
+      }
+      result.replaceChildren(
+        el("a", { href: product.url, target: "_blank", rel: "noopener noreferrer", textContent: product.name }),
+        el("span", { textContent: product.price === null ? "가격 확인 필요" : `${product.price.toLocaleString("ko-KR")}원` }),
+        el("span", { textContent: product.inStock === true ? "재고 있음" : product.inStock === false ? "품절" : "재고 확인 필요" }),
+        el("span", { className: "sub", textContent: "쿠팡 · 조회 시점 기준. 배송지와 옵션에 따라 달라질 수 있어요." }),
+      );
+    } catch {
+      if (!controller.signal.aborted) result.replaceChildren("상품 정보를 불러오지 못했어요.", shopRow(searchName));
+    } finally {
+      if (request === controller) lookup.disabled = false;
+    }
+  } });
+  select.onchange = () => {
+    request?.abort();
+    result.textContent = initialMessage;
+  };
+  return { controls: el("div", { className: "shopping-result" }, select, lookup), result };
+}
 
 function renderShopping() {
   const items = currentShopping();
   $("#shopping-list").replaceChildren(...items.map((item) => {
     const checked = state.checked.includes(item.name);
-    const card = el("li", { className: checked ? "checked" : "" });
+    const card = el("tr", { className: checked ? "checked" : "" });
+    const { controls, result } = shoppingProduct(item.name);
     card.append(
-      el("label", { className: "check" },
+      el("td", {},
         el("input", {
           type: "checkbox",
           checked,
+          ariaLabel: `${item.name} 구매 완료`,
           onchange: (event) => {
             state.checked = state.checked.filter((name) => name !== item.name);
             if (event.target.checked) state.checked.push(item.name);
             card.className = event.target.checked ? "checked" : "";
             save();
           },
-        }),
-        el("span", { textContent: item.name }),
-        el("span", { className: "muted", textContent: `${item.count}끼` })),
-      shopRow(item.name),
+        })),
+      el("th", { scope: "row" }, item.name, el("span", { className: "sub", textContent: ` · ${item.count}끼` })),
+      el("td", {}, controls),
+      el("td", {}, result, shopRow(item.name)),
     );
     return card;
   }));
+  $("#shopping-table").hidden = items.length === 0;
   $("#shopping-empty").hidden = items.length > 0;
   $("#shopping-actions").hidden = items.length === 0;
   $("#share-text").hidden = true;

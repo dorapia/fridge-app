@@ -81,6 +81,46 @@ describe("endpoints (mock)", () => {
     assert.ok(ok.body.ingredients.length > 0);
   });
 
+  test("shopping lookup returns the lowest-priced in-stock candidate and preserves unknown stock", async (t) => {
+    const originalKey = process.env.APICK_API_KEY;
+    t.after(() => {
+      if (originalKey === undefined) delete process.env.APICK_API_KEY;
+      else process.env.APICK_API_KEY = originalKey;
+    });
+    const base = await start();
+    const headers = { "Content-Type": "application/json", Origin: base };
+    const lookup = (preference) => post(base, "/api/shopping/product", { name: "두부", preference }, headers);
+    delete process.env.APICK_API_KEY;
+    assert.deepEqual((await lookup("price")).body, { configured: false, product: null });
+
+    process.env.APICK_API_KEY = "test-key";
+    const originalFetch = globalThis.fetch;
+    let upstreamFailure = false;
+    t.mock.method(globalThis, "fetch", (url, options) => {
+      if (url !== "https://apick.app/rest/coupang_product") return originalFetch(url, options);
+      assert.equal(options.method, "POST");
+      assert.equal(options.headers.Authorization, "Bearer test-key");
+      if (upstreamFailure) return Response.json({ result: { error: "Insufficient credits" } });
+      const candidate = (id, price, inStock) => ({
+        title: `두부 ${id}`, url: `https://www.coupang.com/vp/products/${id}`, price_won: price, is_in_stock: inStock,
+      });
+      const keyword = options.body.get("keyword");
+      assert.ok(["두부", "두부 유기농"].includes(keyword));
+      return Response.json({ data: { candidates: keyword === "두부"
+        ? [candidate(1, 1000, false), candidate(2, 4000, true), candidate(3, 2500, true)]
+        : [candidate(4, null, null)] } });
+    });
+    assert.deepEqual((await lookup("price")).body.product, {
+      name: "두부 3", url: "https://www.coupang.com/vp/products/3", price: 2500, inStock: true,
+    });
+    assert.deepEqual((await lookup("organic")).body.product, {
+      name: "두부 4", url: "https://www.coupang.com/vp/products/4", price: null, inStock: null,
+    });
+    assert.equal((await lookup("invalid")).status, 400);
+    upstreamFailure = true;
+    assert.equal((await lookup("price")).status, 502);
+  });
+
   test("recognize rejects bad input", async () => {
     const base = await start();
     const image = { data: JPEG, mediaType: "image/jpeg" };

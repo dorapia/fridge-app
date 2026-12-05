@@ -152,6 +152,11 @@ ol li { margin-bottom: 8px; }
 .check input { flex: 0 0 auto; width: 22px; height: 22px; min-height: 0; margin: 0; accent-color: var(--accent); }
 .check span:first-of-type { flex: 1; }
 .checked .check span:first-of-type { text-decoration: line-through; color: var(--muted); }
+.shopping-table { overflow-x: auto; }
+.shopping-table table { width: 100%; min-width: 22rem; border-collapse: collapse; }
+.shopping-table th, .shopping-table td { padding: 8px 5px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line, #ddd); overflow-wrap: anywhere; }
+.shopping-table .checked th[scope="row"] { text-decoration: line-through; color: var(--muted); }
+.shopping-result { display: grid; gap: 5px; }
 #share-text { margin-top: 14px; }
 
 label.request { margin-top: 22px; }

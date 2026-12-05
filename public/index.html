@@ -39,7 +39,7 @@
     <div class="card prose">
       <p>가입 승인과 서비스 제공을 위해 소셜 로그인 제공자, 계정 식별값, 표시 이름과 가입·승인 상태를 저장해요. 관리자 확인에는 Google이 검증한 이메일을 사용해요. 카카오와 네이버의 연결 해제에 필요한 정보는 암호화해 보관해요.</p>
       <p>재료, 식단 조건, 마지막 식단과 지난 식단 최대 5개(만들 때 적용한 알레르기 포함), 마지막 오늘 한 끼 추천, 장보기 체크 상태는 내 계정에 저장돼요. 알레르기 정보는 민감한 건강 정보이며 입력은 선택이에요. 사진을 분석할 때 사진을 Anthropic에 보내며 냉털 서버에는 저장하지 않아요. 식단을 만들 때 재료와 입력한 조건(알레르기와 요청 문장 포함)도 Anthropic으로 전송해요.</p>
-      <p>장보기의 컬리·네이버쇼핑 찾기를 누르면 해당 사이트의 검색 화면으로 이동해요. 재료 이름만 전달하고 알레르기 같은 개인 정보는 보내지 않아요. 제휴 수익은 없어요. 목록 공유와 복사는 내가 고른 앱으로 재료 이름을 보내요.</p>
+      <p>장보기에서 쿠팡 상품을 조회할 때 재료 이름과 선택한 검색 조건을 에이픽에 보내요. 컬리·네이버쇼핑에서 찾을 때는 해당 쇼핑몰에 검색어를 보내요. 알레르기나 계정 정보는 보내지 않아요. 제휴 수익은 없어요. 목록 공유와 복사는 내가 고른 앱으로 재료 이름을 보내요.</p>
       <p>회원 탈퇴 시 냉털 계정과 저장 데이터를 삭제해요. 일일 한도 적용을 위한 가명 사용량은 해당 날짜의 한도를 유지하며 이후 정리돼요. 개인을 식별할 수 없는 서비스 전체 사용량은 합계로 남아요.</p>
       <p>카카오와 네이버는 탈퇴할 때 냉털과의 연결도 해제해요. Google 연결은 Google 계정의 연결 앱 설정에서 관리할 수 있어요.</p>
     </div>
@@ -167,13 +167,18 @@
         <button type="button" class="back" data-go="plan">← 식단</button>
         <h1>장보기</h1>
         <p class="sub">앞으로의 끼니에 필요하고 냉장고에 없는 재료예요.</p>
-        <ul id="shopping-list" class="list"></ul>
+        <div id="shopping-table" class="shopping-table" role="region" aria-label="장보기 표" tabindex="0">
+          <table aria-label="부족한 재료">
+            <thead><tr><th scope="col">구매</th><th scope="col">재료</th><th scope="col">검색 조건</th><th scope="col">상품 · 가격 · 재고</th></tr></thead>
+            <tbody id="shopping-list"></tbody>
+          </table>
+        </div>
         <p id="shopping-empty" class="card sub" hidden>살 재료가 없어요.</p>
         <div id="shopping-actions">
           <button type="button" id="share-list" class="primary wide">목록 공유하기</button>
           <button type="button" id="copy-list" class="outline wide">목록 복사하기</button>
           <textarea id="share-text" rows="6" readonly hidden aria-label="복사할 장보기 목록"></textarea>
-          <p class="sub">찾기를 누르면 검색 결과 페이지로 이동해요. 재료 이름만 전달돼요.</p>
+          <p class="sub">상품 조회와 쇼핑몰 검색에는 재료 이름과 선택한 검색 조건만 사용해요.</p>
         </div>
       </section>
 
