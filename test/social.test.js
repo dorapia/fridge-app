@@ -386,6 +386,8 @@ test("additive migration preserves existing usage and grants the invoker functio
   await assert.rejects(accounts.reserve({ id, sessionId, admin: false }), /내 AI/);
   await accounts.reserve({ id, sessionId, admin: true });
   assert.deepEqual((await accounts.adminList(null)).totals, { today: 1, lifetime: 1, adminToday: 1, adminLifetime: 1 });
+  // 남은 횟수 조회도 추가 권한 없이 앱 역할로 실행돼요.
+  assert.equal((await accounts.usage({ id, admin: false, provider: "google" })).remaining, 0);
 });
 
 test("incomplete config and online deployments cannot use offline bypass", async (t) => {
