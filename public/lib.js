@@ -167,6 +167,14 @@ export function mealIngredients(meal, ingredients) {
   return { have, missing };
 }
 
+/** 메뉴 화면에서 재료를 삭제한 뒤의 안내. left 는 삭제하고 남은 냉장고 목록. */
+export function deletedMessage(name, meal, left, past = false) {
+  const done = `'${name}' 삭제: 냉장고 목록에서 지`;
+  if (findOwned(name, left)) return `${done}웠어요. 같은 이름의 재료가 더 남아 있어요.`;
+  const shopping = !past && mealIngredients(meal, left).missing.some((missing) => nameKey(missing) === nameKey(name));
+  return shopping ? `${done}우고 장보기에 담았어요.` : `${done}웠어요.`;
+}
+
 /** 오늘 이후 끼니에서 냉장고에 없는 재료. count 는 쓰이는 끼니 수. */
 export function shoppingList(plan, ingredients, today) {
   const items = new Map();

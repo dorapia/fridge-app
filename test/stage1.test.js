@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import {
   SAMPLE_PLAN, allergiesChanged, dayKcal, expiryStatus, findOwned, kcalText, mealIngredients, parseState,
-  searchTerm, shareText, shopLinks, shoppingList, sortByExpiry, todayConditions,
+  deletedMessage, searchTerm, shareText, shopLinks, shoppingList, sortByExpiry, todayConditions,
 } from "../public/lib.js";
 import { createPlan } from "../src/claude.js";
 import { createMockClient } from "../src/mock.js";
@@ -99,6 +99,15 @@ describe("menu ingredients and shopping", () => {
     assert.deepEqual(shoppingList(plan, fridge, TODAY), [{ name: "대파", count: 2 }, { name: "된장", count: 1 }]);
     assert.deepEqual(shoppingList(null, fridge, TODAY), []);
     assert.equal(shareText([{ name: "대파", count: 2 }, { name: "된장", count: 1 }]), "냉털 장보기\n- 대파\n- 된장");
+  });
+
+  test("message after deleting says only what actually happened", () => {
+    const dish = meal({ usedIngredients: ["두부", "소금"] });
+    const said = (name, left, past = false) => deletedMessage(name, dish, left, past);
+    assert.equal(said("두부", []), "'두부' 삭제: 냉장고 목록에서 지우고 장보기에 담았어요.");
+    assert.equal(said("두부", [], true), "'두부' 삭제: 냉장고 목록에서 지웠어요.");
+    assert.equal(said("소금", []), "'소금' 삭제: 냉장고 목록에서 지웠어요.");
+    assert.equal(said("두부", [item("두부")]), "'두부' 삭제: 냉장고 목록에서 지웠어요. 같은 이름의 재료가 더 남아 있어요.");
   });
 
   test("search links carry only the ingredient name", () => {

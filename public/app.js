@@ -4,6 +4,7 @@ import {
   STORAGE_KEY,
   allergiesChanged,
   dayKcal,
+  deletedMessage,
   encodeWithinLimit,
   expiryStatus,
   findOwned,
@@ -40,7 +41,7 @@ let saveTimer;
 let saves = Promise.resolve();
 let account = {}; // /api/status 의 이름, 로그인 제공자, 남은 횟수
 let openedMeal = null; // { day, meal } 식단 안의 위치
-let removed = []; // 메뉴 화면에서 "없음"으로 바꾼 재료. 다시 "있음"이면 수량·기한까지 되돌려요.
+let removed = []; // 메뉴 화면에서 삭제한 재료. 다시 "있음"으로 담으면 수량·기한까지 되돌려요.
 let sampleOpen = false;
 const isAdminPage = location.pathname === "/admin";
 const isPrivacyPage = location.pathname === "/privacy";
@@ -588,13 +589,12 @@ function shopRow(name) {
     el("a", { className: store, href: url, target: "_blank", rel: "noopener noreferrer", textContent: `${label} ↗` })));
 }
 
-function markMissing(item) {
-  const owned = state.ingredients.filter((i) => findOwned(item.name, [i]));
-  removed.push(...owned);
-  state.ingredients = state.ingredients.filter((i) => !owned.includes(i));
+function deleteOwned(item, meal, past) {
+  removed.push(item);
+  state.ingredients = state.ingredients.filter((i) => i !== item);
   save();
   renderMeal();
-  showMessage(`'${item.name}'을(를) 냉장고에서 빼고 장보기에 담았어요. 다시 누르면 되돌려요.`, "info");
+  showMessage(deletedMessage(item.name, meal, state.ingredients, past), "info");
 }
 
 function markOwned(name) {
@@ -616,8 +616,14 @@ function renderMeal() {
     return;
   }
   const { have, missing } = mealIngredients(meal, state.ingredients);
-  const toggle = (label, chip, onclick, description) => el("button", { type: "button", className: "have-row", onclick, title: description },
-    el("span", {}, label), chip);
+  const past = day.date < localDay();
+  const haveRow = (item) => el("div", { className: "have-row" },
+    el("span", { className: "have-name", textContent: `✅ ${[item.name, item.quantity].filter(Boolean).join(" ")}` }),
+    expiryChip(item),
+    el("button", {
+      type: "button", className: "delete", textContent: "삭제", ariaLabel: `${item.name} 삭제`,
+      onclick: () => deleteOwned(item, meal, past),
+    }));
   const kcal = kcalText(meal.kcal);
   root.replaceChildren(
     ...[
@@ -627,16 +633,15 @@ function renderMeal() {
       ...meal.warnings.map((text) => note("warning", text)),
       el("h2", { className: "label", textContent: `있는 재료 ${have.length}` }),
       have.length > 0
-        ? el("div", { className: "card" }, ...have.map((item) => toggle(
-          `✅ ${[item.name, item.quantity].filter(Boolean).join(" ")}`,
-          expiryChip(item), () => markMissing(item), "없음으로 바꾸기")))
+        ? el("div", { className: "card" }, ...have.map(haveRow))
         : note("card sub", "냉장고에 있는 재료가 없어요."),
       el("h2", { className: "label", textContent: `없는 재료 ${missing.length}` }),
       ...missing.map((name) => el("div", { className: "card" },
-        toggle(`❌ ${name}`, el("span", { className: "chip", textContent: day.date < localDay() ? "없음" : "장보기에 담김" }),
-          () => markOwned(name), "있음으로 바꾸기"),
+        el("button", { type: "button", className: "missing-row", onclick: () => markOwned(name) },
+          el("span", { textContent: `❌ ${name}` }),
+          el("span", { className: "chip", textContent: past ? "없음" : "장보기에 담김" })),
         shopRow(name))),
-      note("sub", "눌러서 있음/없음을 바꿀 수 있어요. 물·소금·후추·설탕·식용유는 있다고 봐요."),
+      note("sub", "삭제하면 냉장고 목록에서 지워져요. 집에 있는 재료는 없는 재료를 눌러 '있음'으로 담으세요. 물·소금·후추·설탕·식용유는 있다고 봐요."),
       el("details", { className: "card" },
         el("summary", {}, el("strong", { textContent: "조리법 보기" })),
         el("ol", {}, ...meal.steps.map((step) => el("li", { textContent: step })))),

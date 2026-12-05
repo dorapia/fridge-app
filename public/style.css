@@ -110,7 +110,10 @@ details[open].card > summary::after { content: "▴"; }
 .slot { color: var(--muted); font-size: 13px; margin-right: 8px; }
 .right { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; white-space: nowrap; }
 
-.have-row { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border: 0; border-radius: 0; background: none; text-align: left; }
+.have-row, .missing-row { display: flex; width: 100%; align-items: center; gap: 10px; padding: 8px 0; }
+.have-name { flex: 1; }
+.have-row .delete { flex: 0 0 auto; min-height: 44px; padding: 6px 14px; border-radius: 12px; border-color: var(--danger-bg); color: var(--danger); font-size: 14px; }
+.missing-row { justify-content: space-between; border: 0; border-radius: 0; background: none; text-align: left; }
 .shop { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .shop a { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 13px; border-radius: 12px; font-size: 13px; text-decoration: none; }
 .shop .kurly { background: #f1e8f7; color: #5f0080; }
