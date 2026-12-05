@@ -462,3 +462,57 @@ test("shopping checks are saved with the account", async (t) => {
   assert.equal((await user.request("/api/state", { method: "POST", body, accountId })).status, 200);
   assert.deepEqual((await (await user.request("/api/state", { accountId })).json()).checked, ["대파"]);
 });
+
+test("today's suggestion leaves the plan alone until the member places it", async (t) => {
+  const { browser, accounts, calls } = await fixture(t, { globalLimit: 10 });
+  const user = browser();
+  const { accountId } = await user.signin("kakao", "kakao");
+  await accounts.changeStatus(accountId, "approve");
+  await accounts.changeAiSettings(accountId, { enabled: true, dailyLimit: 5 });
+  const post = (path, body) => user.request(path, { method: "POST", body, accountId });
+  const stored = async () => (await user.request("/api/state", { accountId })).json();
+  const today = localDay(new Date());
+  const draft = { ingredients: [{ name: "두부" }], conditions: {}, checked: ["대파"], reviewed: true };
+  const generate = (days, extra) => post("/api/plan", {
+    startDate: today, ingredients: [{ name: "두부" }], conditions: { days, mealsPerDay: 1 }, ...extra,
+  });
+  await post("/api/state", draft);
+
+  // 식단이 없을 때의 추천
+  const first = await (await generate(1, { suggestion: true })).json();
+  assert.equal(first.suggestion.date, today);
+  assert.deepEqual((await stored()).plan, { days: [], suggestion: first.suggestion });
+
+  assert.equal((await generate(2)).status, 200);
+  const weekly = (await stored()).plan;
+  assert.equal(weekly.suggestion, undefined);
+  assert.equal((await generate(2, { suggestion: true })).status, 400);
+  const { suggestion } = await (await generate(1, { suggestion: true })).json();
+  const waiting = await stored();
+  assert.deepEqual(waiting.plan, { ...weekly, suggestion });
+  assert.deepEqual(waiting.checked, ["대파"]);
+  assert.equal(calls(), 3);
+
+  const target = { id: suggestion.id, today, date: weekly.days[1].date, slot: "저녁", allergies: "" };
+  assert.equal((await post("/api/plan/place", { ...target, id: "other" })).status, 409);
+  assert.equal((await post("/api/plan/place", { ...target, slot: "아침" })).status, 409);
+  assert.equal((await post("/api/plan/place", { ...target, today: "2000-01-01" })).status, 400);
+  const refused = await post("/api/plan/place", { ...target, allergies: "땅콩" });
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error, /알레르기/);
+  // 요청에 빠져 있어도 계정에 저장된 알레르기를 확인해요.
+  await post("/api/state", { ...draft, conditions: { allergies: "땅콩" } });
+  assert.equal((await post("/api/plan/place", target)).status, 409);
+  await post("/api/state", draft);
+  assert.deepEqual((await stored()).plan, { ...weekly, suggestion });
+
+  const placed = await post("/api/plan/place", target);
+  assert.equal(placed.status, 200);
+  const { plan } = await placed.json();
+  assert.deepEqual(plan.days[0], weekly.days[0]);
+  assert.equal(plan.days[1].meals[0].name, suggestion.meal.name);
+  assert.deepEqual((await stored()).plan, plan);
+  assert.equal((await post("/api/plan/place", target)).status, 409);
+  assert.equal(calls(), 3);
+  assert.equal((await accounts.adminList()).totals.today, 3);
+});

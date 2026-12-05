@@ -38,7 +38,7 @@
     <h1>개인정보 안내</h1>
     <div class="card prose">
       <p>가입 승인과 서비스 제공을 위해 소셜 로그인 제공자, 계정 식별값, 표시 이름과 가입·승인 상태를 저장해요. 관리자 확인에는 Google이 검증한 이메일을 사용해요. 카카오와 네이버의 연결 해제에 필요한 정보는 암호화해 보관해요.</p>
-      <p>재료, 식단 조건, 마지막 식단, 장보기 체크 상태는 내 계정에 저장돼요. 알레르기 정보는 민감한 건강 정보이며 입력은 선택이에요. 사진을 분석할 때 사진을 Anthropic에 보내며 냉털 서버에는 저장하지 않아요. 식단을 만들 때 재료와 입력한 조건(알레르기 포함)도 Anthropic으로 전송해요.</p>
+      <p>재료, 식단 조건, 마지막 식단, 마지막 오늘 한 끼 추천, 장보기 체크 상태는 내 계정에 저장돼요. 알레르기 정보는 민감한 건강 정보이며 입력은 선택이에요. 사진을 분석할 때 사진을 Anthropic에 보내며 냉털 서버에는 저장하지 않아요. 식단을 만들 때 재료와 입력한 조건(알레르기 포함)도 Anthropic으로 전송해요.</p>
       <p>장보기의 컬리·네이버쇼핑 찾기를 누르면 해당 사이트의 검색 화면으로 이동해요. 재료 이름만 전달하고 알레르기 같은 개인 정보는 보내지 않아요. 제휴 수익은 없어요. 목록 공유와 복사는 내가 고른 앱으로 재료 이름을 보내요.</p>
       <p>회원 탈퇴 시 냉털 계정과 저장 데이터를 삭제해요. 일일 한도 적용을 위한 가명 사용량은 해당 날짜의 한도를 유지하며 이후 정리돼요. 개인을 식별할 수 없는 서비스 전체 사용량은 합계로 남아요.</p>
       <p>카카오와 네이버는 탈퇴할 때 냉털과의 연결도 해제해요. Google 연결은 Google 계정의 연결 앱 설정에서 관리할 수 있어요.</p>
@@ -66,6 +66,7 @@
         <h1>내 냉장고</h1>
         <p id="today" class="sub"></p>
         <p id="soon" class="warning" hidden></p>
+        <div id="suggested"></div>
         <div id="review" class="card notice" hidden>
           <p><strong>이 재료가 맞나요?</strong><br>틀리면 눌러서 고치세요. 확인해야 식단을 만들 수 있어요.</p>
           <button type="button" id="confirm-ingredients" class="primary wide">이 목록으로 확인 완료</button>
@@ -79,6 +80,7 @@
         <button type="button" id="open-photo" class="outline wide" data-go="photo">사진으로 채우기</button>
         <div id="fridge-actions">
           <button type="button" id="today-meal" class="primary wide">오늘 한 끼 추천받기</button>
+          <p class="sub center">추천만 받아요. 식단에 넣기 전에는 바뀌지 않아요.</p>
           <button type="button" class="outline wide" data-go="conditions">여러 날 식단 만들기</button>
           <p class="sub center" data-ai-hint></p>
           <button type="button" id="clear-ingredients" class="link wide">목록 모두 지우기</button>
@@ -137,7 +139,7 @@
       </section>
 
       <section data-panel="meal" hidden>
-        <button type="button" class="back" data-go="plan">← 식단</button>
+        <button type="button" id="meal-back" class="back" data-go="plan">← 식단</button>
         <div id="meal"></div>
       </section>
 

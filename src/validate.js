@@ -108,6 +108,15 @@ function cleanConditions(conditions) {
   };
 }
 
+export function validatePlaceRequest(body, now) {
+  if (!isObject(body) || typeof body.id !== "string" || parseDay(body.date) === null || typeof body.slot !== "string" ||
+      parseDay(body.today) === null || Math.abs(daysBetween(localDay(now), body.today)) > 2) {
+    throw bad("넣을 날짜와 끼니를 확인해 주세요.");
+  }
+  const { id, date, slot, today } = body;
+  return { id, date, slot, today, allergies: listText(body.allergies, LIMITS.shortText, "알레르기") };
+}
+
 export function validateDraft(body) {
   if (!isObject(body) || !isObject(body.conditions) || !Array.isArray(body.ingredients) ||
       body.ingredients.length > LIMITS.maxIngredients) throw bad("저장할 재료와 조건을 확인해 주세요.");

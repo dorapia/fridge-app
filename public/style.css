@@ -37,8 +37,8 @@ h2 { font-size: 18px; margin: 0 0 8px; }
 a { color: var(--accent); }
 
 /* 16px 이상이어야 iOS 에서 입력할 때 화면이 확대되지 않아요 */
-input, textarea, button, .button { font: inherit; font-size: 16px; color: var(--text); }
-input, textarea {
+input, select, textarea, button, .button { font: inherit; font-size: 16px; color: var(--text); }
+input, select, textarea {
   width: 100%; min-width: 0; min-height: 46px; padding: 10px 12px;
   border: 1px solid var(--line); border-radius: 12px; background: #fff;
 }

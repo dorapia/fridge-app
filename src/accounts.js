@@ -110,6 +110,28 @@ export function createAccounts(db, identitySecret, { userLimit, globalLimit, unl
       if (!result.rowCount) throw new AppError(403, "승인된 계정만 이용할 수 있어요.");
     },
 
+    /** "오늘 한 끼" 추천은 식단(days)을 건드리지 않고 plan 안에 하나만 둬요. */
+    async saveSuggestion(memberId, suggestion) {
+      const result = await query(`
+        update fridge_private.members
+          set plan = coalesce(plan, '{"days":[]}'::jsonb) || jsonb_build_object('suggestion', $2::jsonb)
+          where id = $1 and status = 'approved'
+      `, [memberId, JSON.stringify(suggestion)]);
+      if (!result.rowCount) throw new AppError(403, "승인된 계정만 이용할 수 있어요.");
+    },
+
+    /** 저장된 식단과 추천을 잠그고 change 가 돌려준 식단으로 바꿔요. */
+    async changePlan(memberId, change) {
+      return db.transaction(async (transaction) => {
+        const { rows: [row] } = await transaction.query(
+          "select draft, plan from fridge_private.members where id = $1 and status = 'approved' for update", [memberId]);
+        if (!row) throw new AppError(403, "승인된 계정만 이용할 수 있어요.");
+        const plan = change(row);
+        await transaction.query("update fridge_private.members set plan = $2 where id = $1", [memberId, JSON.stringify(plan)]);
+        return plan;
+      });
+    },
+
     async reserve({ id, sessionId, admin }, mock) {
       const { result } = await one("select fridge_private.reserve_ai_attempt($1, $2, $3, $4, $5, $6) as result",
         [id, sessionId, userLimit, globalLimit, admin === true, mock === true]);

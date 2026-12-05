@@ -82,6 +82,9 @@ function isPlan(plan) {
   );
 }
 
+const isSuggestion = (value) =>
+  typeof value?.id === "string" && isPlan({ days: [{ date: value.date, meals: [value.meal] }] });
+
 /** 저장된 값이 깨졌거나 예전 형식이어도 앱이 뜨도록 걸러요. */
 export function parseState(raw) {
   let saved = {};
@@ -93,11 +96,19 @@ export function parseState(raw) {
   const ingredients = Array.isArray(saved.ingredients)
     ? saved.ingredients.filter((i) => typeof i?.name === "string").map(makeIngredient)
     : [];
+  // 계정에서는 추천이 plan 안에 함께 저장돼요. 식단이 없으면 days 가 비어 있어요.
+  const suggestion = saved.suggestion ?? saved.plan?.suggestion;
+  let plan = null;
+  if (isPlan(saved.plan) && saved.plan.days.length) {
+    const { suggestion: _, ...rest } = saved.plan;
+    plan = rest;
+  }
   return {
     ingredients,
     conditions: { ...DEFAULT_CONDITIONS, ...(typeof saved.conditions === "object" ? saved.conditions : {}) },
     reviewed: saved.reviewed === true,
-    plan: isPlan(saved.plan) ? saved.plan : null,
+    plan,
+    suggestion: isSuggestion(suggestion) ? suggestion : null,
     checked: Array.isArray(saved.checked) ? saved.checked.filter((name) => typeof name === "string") : [],
   };
 }
@@ -253,3 +264,65 @@ export const SAMPLE_PLAN = {
     },
   ],
 };
+
+// ---------- 추천을 식단에 넣기 (서버와 화면이 같이 써요) ----------
+
+const SLOTS = ["아침", "점심", "저녁", "간식"];
+const NEW_PLAN_DAYS = 7;
+
+const shiftDay = (day, count) => new Date((dayNumber(day) + count) * 86_400_000).toISOString().slice(0, 10);
+const upcoming = (plan, today) => (plan?.days ?? []).filter((day) => day.date >= today);
+
+/** 넣을 수 있는 날짜와 끼니. 앞으로의 식단이 없으면 오늘부터 7일의 빈 자리. */
+export function placeOptions(plan, today) {
+  const days = upcoming(plan, today);
+  if (days.length) return days;
+  return Array.from({ length: NEW_PLAN_DAYS }, (_, i) => ({ date: shiftDay(today, i), meals: SLOTS.map((slot) => ({ slot })) }));
+}
+
+/** 이 날짜에는 유통기한이 지나는 재료 안내 (식단 생성 때의 문구와 같게) */
+function expiryWarnings(meal, date, ingredients) {
+  return meal.usedIngredients
+    .map((name) => findOwned(name, ingredients))
+    .filter((owned) => owned?.expiry && owned.expiry < date)
+    .map((owned) => `'${owned.name}'은(는) 이 날짜에는 유통기한이 지나요.`);
+}
+
+/**
+ * 고른 자리 하나만 추천으로 바꾼 새 식단을 만들어요. 넣을 수 없으면 오류.
+ * allergies: 지금 설정된 알레르기. 추천이 모두 제외한 경우에만 넣어요.
+ */
+export function placeSuggestion(plan, suggestion, { date, slot, today, ingredients, allergies }) {
+  if (!suggestion) throw new Error("넣을 추천이 없어요. 다시 추천받아 주세요.");
+  if (suggestion.date < today) throw new Error("지난 추천이에요. 다시 추천받아 주세요.");
+  if (allergiesChanged(suggestion, allergies)) {
+    throw new Error("이 추천에는 지금의 알레르기 설정이 반영되지 않았어요. 다시 추천받아 주세요.");
+  }
+  if (date < today) throw new Error("오늘 이후의 자리를 골라 주세요.");
+  const target = placeOptions(plan, today).find((day) => day.date === date);
+  const index = target?.meals.findIndex((meal) => meal.slot === slot) ?? -1;
+  if (index < 0) throw new Error("고른 자리가 식단에 없어요. 다시 골라 주세요.");
+
+  const applied = suggestion.conditions?.allergies ?? "";
+  const meal = {
+    ...suggestion.meal,
+    slot,
+    allergies: applied,
+    warnings: expiryWarnings(suggestion.meal, date, ingredients),
+  };
+  if (!upcoming(plan, today).length) {
+    return {
+      days: [{ date, meals: [meal] }],
+      notes: suggestion.notes ?? "",
+      excluded: suggestion.excluded,
+      conditions: { allergies: applied },
+    };
+  }
+  const { suggestion: _, ...rest } = plan;
+  const shared = new Set(words(applied));
+  return {
+    ...rest,
+    days: plan.days.map((day) => (day.date === date ? { ...day, meals: day.meals.map((m, i) => (i === index ? meal : m)) } : day)),
+    conditions: { allergies: words(plan.conditions?.allergies).filter((word) => shared.has(word)).join(", ") },
+  };
+}

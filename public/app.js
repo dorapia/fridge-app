@@ -15,6 +15,8 @@ import {
   mealIngredients,
   mergeIngredients,
   parseState,
+  placeOptions,
+  placeSuggestion,
   responseError,
   shareText,
   shopLinks,
@@ -40,7 +42,8 @@ let draftRevision = 0;
 let saveTimer;
 let saves = Promise.resolve();
 let account = {}; // /api/status 의 이름, 로그인 제공자, 남은 횟수
-let openedMeal = null; // { day, meal } 식단 안의 위치
+let openedMeal = null; // { day, meal } 식단 안의 위치, 또는 { suggestion: true }
+let choice = { date: "", slot: "" }; // 추천을 넣을 자리
 let removed = []; // 메뉴 화면에서 삭제한 재료. 다시 "있음"으로 담으면 수량·기한까지 되돌려요.
 let sampleOpen = false;
 const isAdminPage = location.pathname === "/admin";
@@ -118,7 +121,8 @@ const PARENT_TAB = { fridge: "fridge", photo: "fridge", conditions: "fridge", pl
 function showTab(name) {
   for (const panel of document.querySelectorAll("[data-panel]")) panel.hidden = panel.dataset.panel !== name;
   for (const button of document.querySelectorAll("[data-tab]")) {
-    if (button.dataset.tab === PARENT_TAB[name]) button.setAttribute("aria-current", "page");
+    const parent = name === "meal" && openedMeal?.suggestion ? "fridge" : PARENT_TAB[name];
+    if (button.dataset.tab === parent) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
   showMessage("");
@@ -395,6 +399,7 @@ function ingredientCard(item) {
 
 function renderFridge() {
   $("#today").textContent = formatDay(localDay(), "");
+  $("#suggested").replaceChildren(...[suggestionCard()].filter(Boolean));
   $("#ingredient-list").replaceChildren(...sortByExpiry(state.ingredients).map(ingredientCard));
   renderFridgeStatus();
 }
@@ -457,22 +462,19 @@ function loadingInfo(conditions) {
   ].filter(Boolean);
 }
 
-async function makePlan(conditions, loadingText) {
+async function requestPlan(conditions, loadingText, extra) {
   await flushDraft();
-  const plan = await api(
+  return api(
     "/api/plan",
     {
       startDate: localDay(),
       ingredients: state.ingredients.map(({ name, quantity, expiry }) => ({ name, quantity, expiry })),
       conditions,
+      ...extra,
     },
     loadingText,
     loadingInfo(conditions),
   );
-  state.plan = { ...plan, conditions: { allergies: conditions.allergies } };
-  state.checked = [];
-  openedMeal = null;
-  save();
 }
 
 async function generate(event) {
@@ -481,25 +483,137 @@ async function generate(event) {
   showMessage("");
   if (needsReview()) return;
   try {
-    await makePlan(state.conditions, "식단을 짜고 있어요");
+    const { conditions } = state;
+    const plan = await requestPlan(conditions, "식단을 짜고 있어요");
+    state.plan = { ...plan, conditions: { allergies: conditions.allergies } };
+    state.suggestion = null;
+    state.checked = [];
+    openedMeal = null;
+    save();
     showTab("plan");
   } catch (error) {
     showMessage(error.message);
   }
 }
 
+/** 오늘 한 끼는 추천만 받아요. 식단과 장보기 체크는 그대로예요. */
 async function generateToday() {
   showMessage("");
   if (needsReview()) return;
-  if (state.plan?.days.some((day) => day.date >= localDay()) &&
-      !confirm("지금 식단과 장보기 체크가 오늘 한 끼로 바뀌어요. 계속할까요?")) return;
   try {
-    await makePlan(todayConditions(state.conditions), "오늘 한 끼를 고르고 있어요");
-    openedMeal = { day: 0, meal: 0 };
-    showTab("meal");
+    const { suggestion } = await requestPlan(todayConditions(state.conditions), "오늘 한 끼를 고르고 있어요", { suggestion: true });
+    state.suggestion = suggestion;
+    choice = { date: "", slot: "" };
+    if (offline) save();
+    openSuggestion();
   } catch (error) {
     showMessage(error.message);
   }
+}
+
+// ---------- 오늘 한 끼 추천 ----------
+
+const currentSuggestion = () => (state.suggestion?.date >= localDay() ? state.suggestion : null);
+
+function openSuggestion() {
+  openedMeal = { suggestion: true };
+  showTab("meal");
+}
+
+function suggestionCard() {
+  const suggestion = currentSuggestion();
+  return suggestion && el("div", { className: "card notice" },
+    el("p", {}, "오늘 한 끼 추천", el("br"), el("strong", { textContent: suggestion.meal.name })),
+    el("button", { type: "button", className: "outline wide", textContent: "추천 보기", onclick: openSuggestion }));
+}
+
+async function placeIntoPlan(button) {
+  button.disabled = true;
+  const id = accountId;
+  const today = localDay();
+  const { date, slot } = choice;
+  const { allergies } = state.conditions;
+  const names = (plan) => shoppingList(plan, state.ingredients, today).map((item) => item.name);
+  try {
+    const before = new Set(names(state.plan));
+    let plan;
+    if (offline) {
+      plan = placeSuggestion(state.plan, state.suggestion, { date, slot, today, ingredients: state.ingredients, allergies });
+    } else {
+      // 서버는 저장된 재료와 알레르기를 보고 넣어요.
+      await flushDraft();
+      if (pendingDraft) throw new Error("재료를 저장하지 못했어요. 잠시 후 다시 시도해 주세요.");
+      ({ plan } = await postJson("/api/plan/place", { id: state.suggestion.id, date, slot, today, allergies }));
+    }
+    if (id !== accountId) return;
+    const { name } = state.suggestion.meal;
+    state.plan = plan;
+    state.suggestion = null;
+    openedMeal = null;
+    choice = { date: "", slot: "" };
+    // 새로 살 것이 된 항목은 예전 체크를 풀어요.
+    const added = new Set(names(plan).filter((item) => !before.has(item)));
+    state.checked = state.checked.filter((item) => !added.has(item));
+    save();
+    showTab("plan");
+    showMessage(`${shortDay(date)} ${slot}에 '${name}' 넣었어요.`, "info");
+  } catch (error) {
+    if ([401, 403].includes(error.status)) await refreshStatus();
+    showMessage(error.message);
+    button.disabled = false;
+  }
+}
+
+/** 날짜와 끼니를 고르기 전에는 아무것도 바뀌지 않아요. */
+function placeCard(suggestion) {
+  const today = localDay();
+  const options = placeOptions(state.plan, today);
+  const hasPlan = state.plan?.days.some((day) => day.date >= today);
+  const select = (label, placeholder) => el("select", { ariaLabel: label }, el("option", { value: "", textContent: placeholder }));
+  const dates = select("날짜", "날짜 선택");
+  const slots = select("끼니", "끼니 선택");
+  const preview = el("p", { className: "sub" });
+  const button = el("button", { type: "button", className: "primary wide", textContent: "식단에 넣기" });
+  const blocked = allergiesChanged(suggestion, state.conditions.allergies);
+  const day = () => options.find((option) => option.date === choice.date);
+  const update = () => {
+    const meal = day()?.meals.find((m) => m.slot === choice.slot);
+    button.disabled = blocked || !meal;
+    preview.textContent = !meal ? "" : meal.name ? `'${meal.name}' 대신 '${suggestion.meal.name}'` : `'${suggestion.meal.name}' 추가`;
+    preview.hidden = !meal;
+  };
+  const fillSlots = () => {
+    const meals = day()?.meals ?? [];
+    if (!meals.some((m) => m.slot === choice.slot)) choice.slot = "";
+    slots.replaceChildren(slots.options[0], ...meals.map((m) => el("option", { value: m.slot, textContent: m.slot })));
+    slots.value = choice.slot;
+  };
+  dates.append(...options.map((option) => el("option", {
+    value: option.date, textContent: [option.date === today && "오늘", shortDay(option.date)].filter(Boolean).join(" "),
+  })));
+  if (!day()) choice.date = "";
+  dates.value = choice.date;
+  fillSlots();
+  update();
+  dates.onchange = () => {
+    choice.date = dates.value;
+    fillSlots();
+    update();
+  };
+  slots.onchange = () => {
+    choice.slot = slots.value;
+    update();
+  };
+  button.onclick = () => placeIntoPlan(button);
+  return el("div", { className: "card" },
+    el("h2", { textContent: "식단에 넣기" }),
+    note("sub", hasPlan
+      ? "고른 자리의 메뉴만 바뀌어요. 넣기 전에는 지금 식단이 그대로예요."
+      : `앞으로의 식단이 없어요. 날짜와 끼니를 고르면 이 한 끼로 식단을 시작해요.${state.plan ? " 지난 식단은 사라져요." : ""}`),
+    el("div", { className: "row split" }, dates, slots),
+    preview,
+    blocked && note("message", "알레르기 설정이 바뀌어 넣을 수 없어요. 다시 추천받아 주세요."),
+    button);
 }
 
 // ---------- 4. 식단 ----------
@@ -508,12 +622,12 @@ const note = (className, textContent) => el("p", { className, textContent });
 const KCAL_NOTE = "칼로리는 AI가 추정한 1인분 값이라 실제와 다를 수 있어요.";
 
 /** 알레르기 경고는 식단과 메뉴 화면의 맨 위에 둬요. */
-function allergyWarnings(plan) {
+function allergyWarnings(plan, kind = "식단") {
   const allergies = plan.conditions?.allergies?.trim();
   return [
-    allergies && note("warning", `알레르기(${allergies}) 제외로 만든 식단이에요. AI는 틀릴 수 있으니 재료와 가공식품 성분표를 꼭 직접 확인하세요.`),
+    allergies && note("warning", `알레르기(${allergies}) 제외로 만든 ${kind}이에요. AI는 틀릴 수 있으니 재료와 가공식품 성분표를 꼭 직접 확인하세요.`),
     allergiesChanged(plan, state.conditions.allergies) &&
-      note("message", "알레르기 설정이 바뀌었어요. 이 식단에는 반영되지 않았으니 새로 만들어 주세요."),
+      note("message", `알레르기 설정이 바뀌었어요. 이 ${kind}에는 반영되지 않았으니 새로 만들어 주세요.`),
   ];
 }
 
@@ -545,7 +659,12 @@ function renderPlan() {
   const { plan } = state;
   const create = (textContent, className) => el("button", { type: "button", className, textContent, onclick: () => showTab("conditions") });
   if (!plan?.days.length) {
-    root.replaceChildren(el("h1", { textContent: "이번 주 식단" }), note("card sub", "아직 만든 식단이 없어요."), create("식단 만들기", "primary wide"));
+    root.replaceChildren(...[
+      el("h1", { textContent: "이번 주 식단" }),
+      suggestionCard(),
+      note("card sub", "아직 만든 식단이 없어요."),
+      create("식단 만들기", "primary wide"),
+    ].filter(Boolean));
     return;
   }
   const today = localDay();
@@ -560,6 +679,7 @@ function renderPlan() {
     ...[
       el("h1", { textContent: "이번 주 식단" }),
       note("sub", planSubtitle(plan)),
+      suggestionCard(),
       ...allergyWarnings(plan),
       plan.days.at(-1).date < today && note("warning", "지난 날짜에 만든 식단이에요. 새로 만들어 주세요."),
       ...plan.days.flatMap((day, d) => {
@@ -609,27 +729,35 @@ function markOwned(name) {
 
 function renderMeal() {
   const root = $("#meal");
-  const day = state.plan?.days[openedMeal?.day];
-  const meal = day?.meals[openedMeal.meal];
+  const suggestion = openedMeal?.suggestion ? currentSuggestion() : null;
+  const day = suggestion ?? state.plan?.days[openedMeal?.day];
+  const meal = suggestion ? suggestion.meal : day?.meals[openedMeal?.meal];
+  const back = $("#meal-back");
+  back.dataset.go = suggestion ? "fridge" : "plan";
+  back.textContent = suggestion ? "← 냉장고" : "← 식단";
   if (!meal) {
     root.replaceChildren();
     return;
   }
   const { have, missing } = mealIngredients(meal, state.ingredients);
   const past = day.date < localDay();
+  // 추천은 식단에 넣기 전까지 장보기에 담기지 않아요.
+  const listed = !suggestion && !past;
+  // 추천에서 넣은 끼니는 그 끼니에 적용한 알레르기를 따로 가져요.
+  const applied = suggestion ?? (meal.allergies === undefined ? state.plan : { conditions: { allergies: meal.allergies } });
   const haveRow = (item) => el("div", { className: "have-row" },
     el("span", { className: "have-name", textContent: `✅ ${[item.name, item.quantity].filter(Boolean).join(" ")}` }),
     expiryChip(item),
     el("button", {
       type: "button", className: "delete", textContent: "삭제", ariaLabel: `${item.name} 삭제`,
-      onclick: () => deleteOwned(item, meal, past),
+      onclick: () => deleteOwned(item, meal, !listed),
     }));
   const kcal = kcalText(meal.kcal);
   root.replaceChildren(
     ...[
       el("h1", { textContent: meal.name }),
-      note("sub", [`${shortDay(day.date)} ${meal.slot}`, meal.cookMinutes && `${meal.cookMinutes}분`, kcal && `1인분 ${kcal}`].filter(Boolean).join(" · ")),
-      ...allergyWarnings(state.plan),
+      note("sub", [suggestion ? "오늘 한 끼 추천" : `${shortDay(day.date)} ${meal.slot}`, meal.cookMinutes && `${meal.cookMinutes}분`, kcal && `1인분 ${kcal}`].filter(Boolean).join(" · ")),
+      ...allergyWarnings(applied, suggestion ? "추천" : "식단"),
       ...meal.warnings.map((text) => note("warning", text)),
       el("h2", { className: "label", textContent: `있는 재료 ${have.length}` }),
       have.length > 0
@@ -639,13 +767,14 @@ function renderMeal() {
       ...missing.map((name) => el("div", { className: "card" },
         el("button", { type: "button", className: "missing-row", onclick: () => markOwned(name) },
           el("span", { textContent: `❌ ${name}` }),
-          el("span", { className: "chip", textContent: past ? "없음" : "장보기에 담김" })),
+          el("span", { className: "chip", textContent: listed ? "장보기에 담김" : "없음" })),
         shopRow(name))),
       note("sub", "삭제하면 냉장고 목록에서 지워져요. 집에 있는 재료는 없는 재료를 눌러 '있음'으로 담으세요. 물·소금·후추·설탕·식용유는 있다고 봐요."),
       el("details", { className: "card" },
         el("summary", {}, el("strong", { textContent: "조리법 보기" })),
         el("ol", {}, ...meal.steps.map((step) => el("li", { textContent: step })))),
       kcal && note("sub", KCAL_NOTE),
+      suggestion && placeCard(suggestion),
     ].filter(Boolean),
   );
 }
@@ -858,6 +987,7 @@ function clearAccount() {
   state = parseState(null);
   account = {};
   openedMeal = null;
+  choice = { date: "", slot: "" };
   removed = [];
   photos.forEach((photo) => URL.revokeObjectURL(photo.url));
   photos = [];

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 import {
   SAMPLE_PLAN, allergiesChanged, dayKcal, expiryStatus, findOwned, kcalText, mealIngredients, parseState,
-  deletedMessage, searchTerm, shareText, shopLinks, shoppingList, sortByExpiry, todayConditions,
+  deletedMessage, placeOptions, placeSuggestion, searchTerm, shareText, shopLinks, shoppingList, sortByExpiry, todayConditions,
 } from "../public/lib.js";
 import { createPlan } from "../src/claude.js";
 import { createMockClient } from "../src/mock.js";
@@ -155,6 +155,81 @@ describe("saved state", () => {
     const state = parseState(JSON.stringify({ plan: SAMPLE_PLAN }));
     assert.ok(state.plan);
     assert.ok(SAMPLE_PLAN.days.every((day) => dayKcal(day) > 0));
+  });
+});
+
+describe("placing a suggestion into the plan", () => {
+  const dish = (slot, name, extra = {}) => meal({ slot, name, kcal: 400, ...extra });
+  const plan = {
+    days: [
+      { date: "2026-12-03", meals: [dish("점심", "어제 점심"), dish("저녁", "어제 저녁")] },
+      { date: TODAY, meals: [dish("점심", "오늘 점심"), dish("저녁", "오늘 저녁")] },
+      { date: "2026-12-05", meals: [dish("점심", "내일 점심"), dish("저녁", "내일 저녁")] },
+    ],
+    notes: "참고", excluded: { expired: [], allergens: [] }, conditions: { allergies: "땅콩, 새우" },
+  };
+  const suggestion = {
+    id: "s1", date: TODAY, conditions: { allergies: "땅콩, 우유" }, excluded: { expired: [], allergens: [] }, notes: "",
+    meal: dish("저녁", "추천 두부국", { kcal: 250, usedIngredients: ["두부"], missingIngredients: ["된장"] }),
+  };
+  const request = (extra = {}) => ({
+    date: "2026-12-05", slot: "저녁", today: TODAY, ingredients: [item("두부", "2026-12-04")], allergies: "땅콩", ...extra,
+  });
+
+  test("replaces only the chosen slot and keeps totals, shopping and warnings right", () => {
+    const before = structuredClone(plan);
+    const result = placeSuggestion(plan, suggestion, request());
+    assert.deepEqual(plan, before);
+    assert.deepEqual(result.days.flatMap((d) => d.meals.map((m) => m.name)),
+      ["어제 점심", "어제 저녁", "오늘 점심", "오늘 저녁", "내일 점심", "추천 두부국"]);
+    const placed = result.days[2].meals[1];
+    assert.deepEqual([placed.slot, placed.allergies], ["저녁", "땅콩, 우유"]);
+    assert.match(placed.warnings.join(), /'두부'.*유통기한/);
+    assert.equal(dayKcal(result.days[2]), 650);
+    assert.deepEqual(shoppingList(result, [item("두부")], TODAY), [{ name: "된장", count: 1 }]);
+    // 식단 전체에는 모든 끼니가 제외한 알레르기만 표시해요.
+    assert.equal(result.conditions.allergies, "땅콩");
+    assert.equal(result.notes, "참고");
+    assert.equal(result.suggestion, undefined);
+  });
+
+  test("refuses past or missing slots and allergies the suggestion did not exclude", () => {
+    const refused = (extra, pattern, target = plan) => assert.throws(() => placeSuggestion(target, suggestion, request(extra)), pattern);
+    refused({ date: "2026-12-03" }, /오늘 이후/);
+    refused({ date: "2026-12-06" }, /자리/);
+    refused({ slot: "아침" }, /자리/);
+    refused({ allergies: "땅콩, 새우" }, /알레르기/);
+    refused({ today: "2026-12-05" }, /지난 추천/);
+    assert.throws(() => placeSuggestion(plan, null, request()), /추천이 없/);
+  });
+
+  test("without an upcoming plan, starts one with just that meal", () => {
+    for (const old of [null, { days: [] }, { days: [plan.days[0]], conditions: { allergies: "" } }]) {
+      const result = placeSuggestion(old, suggestion, request({ date: "2026-12-06", slot: "아침" }));
+      assert.deepEqual(result.days.map((d) => [d.date, d.meals.map((m) => `${m.slot} ${m.name}`)]),
+        [["2026-12-06", ["아침 추천 두부국"]]]);
+      assert.equal(result.conditions.allergies, "땅콩, 우유");
+    }
+    for (const extra of [{ date: "2026-12-11" }, { slot: "야식" }]) {
+      assert.throws(() => placeSuggestion(null, suggestion, request(extra)), /자리/);
+    }
+  });
+
+  test("offers only today onwards", () => {
+    assert.deepEqual(placeOptions(plan, TODAY).map((d) => [d.date, d.meals.map((m) => m.slot)]),
+      [[TODAY, ["점심", "저녁"]], ["2026-12-05", ["점심", "저녁"]]]);
+    const fresh = placeOptions(null, TODAY);
+    assert.deepEqual([fresh.length, fresh[0].date, fresh[6].date, fresh[0].meals.map((m) => m.slot)],
+      [7, TODAY, "2026-12-10", ["아침", "점심", "저녁", "간식"]]);
+  });
+
+  test("suggestion survives reload, also when there is no plan yet", () => {
+    const stored = parseState(JSON.stringify({ plan: { days: [], suggestion } }));
+    assert.deepEqual([stored.plan, stored.suggestion.id], [null, "s1"]);
+    const withPlan = parseState(JSON.stringify({ plan: { ...plan, suggestion } }));
+    assert.deepEqual([withPlan.plan.days.length, withPlan.suggestion.id], [3, "s1"]);
+    assert.equal(parseState(JSON.stringify({ suggestion })).suggestion.id, "s1");
+    assert.equal(parseState('{"suggestion":{"meal":{}}}').suggestion, null);
   });
 });
 

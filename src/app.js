@@ -1,13 +1,16 @@
+import { randomUUID } from "node:crypto";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
+import { placeSuggestion } from "../public/lib.js";
 import { MAX_AI_DAILY_LIMIT } from "./accounts.js";
+import { findViolations, parseAllergies } from "./allergy.js";
 import { createPlan, recognizeIngredients } from "./claude.js";
 import { AppError, toAppError } from "./errors.js";
 import { SECURITY_HEADERS } from "./headers.js";
-import { LIMITS, validateDraft, validatePlanRequest, validateRecognizeRequest } from "./validate.js";
+import { LIMITS, validateDraft, validatePlaceRequest, validatePlanRequest, validateRecognizeRequest } from "./validate.js";
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
 const memberIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -232,12 +235,43 @@ export function createApp({
 
   app.post("/api/plan", requireClient, express.json({ limit: LIMITS.planBody }), async (req, res) => {
     const input = validatePlanRequest(req.body, now());
+    const asSuggestion = req.body.suggestion === true;
+    if (asSuggestion && (input.conditions.days !== 1 || input.conditions.mealsPerDay !== 1)) {
+      throw new AppError(400, "추천은 한 끼만 받을 수 있어요.");
+    }
     await sendResult(res, async (signal) => {
       const plan = await createPlan(client, input, { signal, beforeAttempt: attempt(req) });
       signal.throwIfAborted();
-      if (req.member) await accounts.savePlan(req.member.id, { ...plan, conditions: { allergies: input.conditions.allergies } });
-      return plan;
+      const conditions = { allergies: input.conditions.allergies };
+      if (!asSuggestion) {
+        if (req.member) await accounts.savePlan(req.member.id, { ...plan, conditions });
+        return plan;
+      }
+      const { date, meals: [meal] } = plan.days[0];
+      const suggestion = { id: randomUUID(), date, meal, notes: plan.notes, excluded: plan.excluded, conditions };
+      if (req.member) await accounts.saveSuggestion(req.member.id, suggestion);
+      return { suggestion };
     });
+  });
+
+  // 추천을 고른 자리에 넣어요. AI 를 호출하지 않아요.
+  app.post("/api/plan/place", express.json({ limit: "2kb" }), async (req, res) => {
+    if (!req.member) throw new AppError(404, "없는 주소예요.");
+    const request = validatePlaceRequest(req.body, now());
+    const plan = await accounts.changePlan(req.member.id, ({ draft, plan: saved }) => {
+      const suggestion = saved?.suggestion;
+      if (suggestion?.id !== request.id) throw new AppError(409, "추천이 바뀌었어요. 새로고침해 주세요.");
+      const allergies = [draft.conditions?.allergies, request.allergies].filter(Boolean).join(", ");
+      if (findViolations([{ meals: [suggestion.meal] }], parseAllergies(allergies)).length) {
+        throw new AppError(409, "알레르기 식품이 포함된 것으로 보여 넣지 않았어요. 다시 추천받아 주세요.");
+      }
+      try {
+        return placeSuggestion(saved, suggestion, { ...request, allergies, ingredients: draft.ingredients ?? [] });
+      } catch (error) {
+        throw new AppError(409, error.message);
+      }
+    });
+    res.json({ plan });
   });
 
   app.use("/api", (_req, _res, next) => next(new AppError(404, "없는 주소예요.")));
