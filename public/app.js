@@ -56,7 +56,7 @@ let choice = { date: "", slot: "" }; // 추천을 넣을 자리
 let removed = []; // 메뉴 화면에서 삭제한 재료. 다시 "있음"으로 담으면 수량·기한까지 되돌려요.
 let sampleOpen = false;
 let cooked = null; // '요리했어요'에서 체크한 재료 id. 열지 않았으면 null
-let selectedIngredients = new Set(); // 냉장고 목록에서 선택한 재료 id (선택 삭제용)
+const selectedIngredients = new Set(); // 냉장고 목록에서 선택한 재료 id (선택 삭제용)
 // 자주 쓰는 재료
 const QUICK = ["계란", "두부", "양파", "대파", "우유", "김치", "감자", "당근", "애호박", "마늘", "돼지고기", "닭고기"];
 const isAdminPage = location.pathname === "/admin";
@@ -368,7 +368,7 @@ function renderFridgeStatus() {
   $("#soon").textContent = notes.join(" ");
   $("#soon").hidden = !notes.length;
   const empty = state.ingredients.length === 0;
-  $("#ingredient-list").hidden = empty;
+  $("#ingredient-inventory").hidden = empty;
   $("#ingredient-empty").hidden = !empty;
   $("#fridge-actions").hidden = empty;
   $("#review").hidden = empty || state.reviewed;
@@ -442,7 +442,7 @@ function ingredientCard(item) {
     },
   });
   return el("li", { className: "ingredient" },
-    select,
+    el("label", { className: "ingredient-select-target" }, select),
     el("details", {},
       summary,
       el("div", { className: "row" },
@@ -503,10 +503,25 @@ function pruneSelection() {
 }
 
 function updateSelection() {
-  const button = $("#delete-selected");
   const count = selectedIngredients.size;
-  button.hidden = count === 0;
-  button.textContent = `선택한 재료 ${count}개 삭제`;
+  const total = state.ingredients.length;
+  const selectAll = $("#select-all-ingredients");
+  selectAll.checked = total > 0 && count === total;
+  selectAll.indeterminate = count > 0 && count < total;
+  $("#ingredient-selection-count").textContent = count ? `${count}개 선택` : `재료 ${total}개`;
+  $("#delete-selected").disabled = count === 0;
+}
+
+function toggleAllIngredients(event) {
+  const checked = event.currentTarget.checked;
+  selectedIngredients.clear();
+  if (checked) {
+    for (const item of state.ingredients) selectedIngredients.add(item.id);
+  }
+  for (const checkbox of $("#ingredient-list").querySelectorAll(".ingredient-select")) {
+    checkbox.checked = checked;
+  }
+  updateSelection();
 }
 
 function deleteSelected() {
@@ -517,6 +532,7 @@ function deleteSelected() {
   changed();
   renderFridge();
   showMessage(`재료 ${count}개를 삭제했어요.`, "info");
+  $(state.ingredients.length ? "#select-all-ingredients" : "#add-name").focus();
 }
 
 function renderFridge() {
@@ -1186,6 +1202,7 @@ $("#add-form").onsubmit = (event) => {
   $("#add-name").value = addIngredients($("#add-name").value).join(", ");
 };
 $("#confirm-ingredients").onclick = confirmIngredients;
+$("#select-all-ingredients").onchange = toggleAllIngredients;
 $("#delete-selected").onclick = deleteSelected;
 $("#clear-ingredients").onclick = () => {
   if (!confirm("재료 목록을 모두 지울까요?")) return;

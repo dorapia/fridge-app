@@ -71,8 +71,17 @@
           <p><strong>이 재료가 맞나요?</strong><br>틀리면 눌러서 고치세요. 확인해야 식단을 만들 수 있어요.</p>
           <button type="button" id="confirm-ingredients" class="primary wide">이 목록으로 확인 완료</button>
         </div>
-        <ul id="ingredient-list" class="list"></ul>
-        <button type="button" id="delete-selected" class="outline wide" hidden></button>
+        <div id="ingredient-inventory" hidden>
+          <div class="ingredient-toolbar">
+            <label class="ingredient-select-all">
+              <input type="checkbox" id="select-all-ingredients" aria-controls="ingredient-list">
+              전체 선택
+            </label>
+            <span id="ingredient-selection-count" role="status"></span>
+            <button type="button" id="delete-selected" disabled>선택 삭제</button>
+          </div>
+          <ul id="ingredient-list" class="list"></ul>
+        </div>
         <p id="ingredient-empty" class="card sub">아직 재료가 없어요. 사진을 찍거나 직접 추가해 주세요.</p>
         <h2 class="label">자주 쓰는 재료</h2>
         <div id="quick-add" class="quick"></div>

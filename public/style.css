@@ -99,14 +99,27 @@ details[open].card > summary::after { content: "▴"; }
 .ingredient button { color: var(--danger); }
 
 /* 재료 하나하나가 각자 카드가 아니라, 한 목록 안에 줄로 나와요. */
-#ingredient-list { background: var(--card); border-radius: 20px; box-shadow: var(--shadow); padding: 2px 20px; margin: 0 0 14px; }
+#ingredient-inventory { background: var(--card); border-radius: 20px; box-shadow: var(--shadow); margin: 0 0 14px; }
+.ingredient-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px;
+  padding: 6px 14px 6px 10px; border-bottom: 1px solid var(--line);
+  background: var(--accent-bg); border-radius: 20px 20px 0 0;
+}
+.ingredient-select-all { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; margin: 0; padding-left: 11px; cursor: pointer; }
+#ingredient-selection-count { flex: 1; color: var(--muted); font-size: 13px; white-space: nowrap; }
+#delete-selected { min-height: 44px; padding: 7px 12px; border-color: var(--danger-bg); color: var(--danger); font-size: 14px; font-weight: 700; }
+#delete-selected:not(:disabled):hover { background: var(--danger-bg); }
+#ingredient-list { padding: 0 10px; }
 .list > li.ingredient {
-  display: flex; align-items: flex-start; gap: 12px;
-  background: none; box-shadow: none; border-radius: 0; margin: 0; padding: 14px 0;
+  display: flex; align-items: flex-start; gap: 4px;
+  background: none; box-shadow: none; border-radius: 0; margin: 0; padding: 6px 8px 6px 0;
 }
 .list > li.ingredient + li.ingredient { border-top: 1px solid var(--soft); }
-.list > li.ingredient > .ingredient-select { flex: 0 0 auto; width: 22px; height: 22px; min-height: 0; margin-top: 14px; accent-color: var(--accent); }
+.ingredient-select-target { display: grid; place-items: center; flex: 0 0 44px; min-height: 44px; margin: 0; cursor: pointer; }
+#select-all-ingredients, .ingredient-select { flex: 0 0 auto; width: 22px; height: 22px; min-height: 0; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .list > li.ingredient > details { flex: 1; min-width: 0; }
+#ingredient-list .ingredient summary { min-height: 44px; }
+#ingredient-list .ingredient:has(.ingredient-select:checked) { background: var(--accent-bg); }
 
 .ingredient button.estimate { width: 100%; margin-top: 10px; color: var(--accent); border-color: var(--accent-line); font-size: 14px; }
 .ingredient .sub { margin: 10px 0 0; }
