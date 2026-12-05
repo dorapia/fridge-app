@@ -18,8 +18,8 @@ npm test
 
 ## Supabase 데이터베이스
 
-1. 전용 프로젝트 **`xpvgdltrbvyzjfyxnyjn` (서울)** 에 [마이그레이션](supabase/migrations/20261204000000_fridge_social.sql)을 적용하세요. 스키마 `fridge_private`는 서버 전용이에요. Supabase의 Data API에 노출하지 마세요. Supabase Auth 대신 Auth.js가 세 제공자의 로그인 콜백을 처리하고, Supabase는 앱 데이터와 사용량을 저장해요. [Supabase 연결 가이드](https://supabase.com/docs/guides/database/connecting-to-postgres) · [Auth.js OAuth 가이드](https://authjs.dev/getting-started/authentication/oauth)
-2. 마이그레이션을 적용한 역할로 다음 SQL을 실행하고, `psql`의 `\password fridge_app` 또는 비밀번호가 기록되지 않는 운영 절차로 이 전용 역할의 비밀번호를 설정하세요.
+1. 새 DB에는 [마이그레이션](supabase/migrations/20261204000000_fridge_social.sql)을 적용하세요. 전용 프로젝트 **`xpvgdltrbvyzjfyxnyjn`** 에는 동일한 SQL이 `20261205045919` 버전의 `fridge_social`로 적용되어 있어요. Supabase는 데이터와 사용량을 저장하고, Express의 Auth.js가 세 제공자의 콜백을 처리해요. [Supabase 연결 가이드](https://supabase.com/docs/guides/database/connecting-to-postgres) · [Auth.js OAuth 가이드](https://authjs.dev/getting-started/authentication/oauth)
+2. `fridge_private` 스키마는 서버 전용이에요. Data API의 노출 스키마 목록에서 `fridge_private`를 제외하세요. 전용 프로젝트에는 `fridge_app` 역할과 아래 권한이 이미 있어요. 새 DB에서는 기본 마이그레이션 적용 후 아래 SQL을 실행하세요. 접속 비밀번호가 필요한 경우 `psql`의 `\password fridge_app` 또는 비밀번호가 기록되지 않는 운영 절차로 설정하세요.
 
    ```sql
    create role fridge_app login;
@@ -30,8 +30,9 @@ npm test
    grant execute on function fridge_private.reserve_attempt(uuid, integer, integer) to fridge_app;
    ```
 
-3. 프로젝트의 **Connect → Transaction pooler**에 표시되는 호스트를 사용하세요. URL 형식은 `postgresql://fridge_app.xpvgdltrbvyzjfyxnyjn:<URL_인코딩된_DB_비밀번호>@<Connect_화면의_호스트>:6543/postgres`예요. 연결 문자열에서 `sslmode` 등 SSL 쿼리 옵션을 빼세요. 앱은 원격 연결에서 TLS 인증서와 호스트를 검증해요. 해당 엔드포인트에 별도 CA가 필요하면 `FRIDGE_DATABASE_CA`에 전체 PEM을 설정하세요. [Supabase SSL 안내](https://supabase.com/docs/guides/platform/ssl-enforcement) · [node-postgres SSL 설정](https://node-postgres.com/features/ssl)
-4. 오래된 가명 사용량은 AI 사용량을 새로 기록할 때 정리해요. 이용이 없는 날에도 정리하려면 Supabase Cron에서 매일 한국 시간 자정 이후 아래 SQL을 실행하도록 등록하세요. [Supabase Cron 안내](https://supabase.com/docs/guides/cron)
+3. 앱을 배포하기 전에 [AI 이용 설정 마이그레이션](supabase/migrations/20261205050000_fridge_ai_controls.sql)을 적용하세요. 전용 프로젝트에서는 현재 적용된 `20261205045919` 다음에 이 파일만 적용하세요. 새 DB에서는 기본 마이그레이션 → 역할 및 권한 설정 → AI 마이그레이션 순서로 적용하세요. 기존 회원은 AI 이용 허용과 기본 한도로 시작하며 저장 데이터와 사용량은 유지돼요. 새 예약 함수는 호출 역할의 권한으로 실행돼요. 마이그레이션은 기존 `fridge_app`에 실행 권한을 부여해요. 역할을 나중에 만들었다면 역할 및 권한 설정 후 `grant execute on function fridge_private.reserve_ai_attempt(uuid, uuid, integer, integer, boolean, boolean) to fridge_app;`도 실행하세요.
+4. 프로젝트의 **Connect → Transaction pooler**에 표시되는 호스트를 사용하세요. URL 형식은 `postgresql://fridge_app.xpvgdltrbvyzjfyxnyjn:<URL_인코딩된_DB_비밀번호>@<Connect_화면의_호스트>:6543/postgres`예요. 연결 문자열에서 `sslmode` 등 SSL 쿼리 옵션을 빼세요. 앱은 원격 연결에서 TLS 인증서와 호스트를 검증해요. 해당 엔드포인트에 별도 CA가 필요하면 `FRIDGE_DATABASE_CA`에 전체 PEM을 설정하세요. [Supabase SSL 안내](https://supabase.com/docs/guides/platform/ssl-enforcement) · [node-postgres SSL 설정](https://node-postgres.com/features/ssl)
+5. 오래된 가명 사용량은 AI 사용량을 새로 기록할 때 정리해요. 이용이 없는 날에도 정리하려면 Supabase Cron에서 매일 한국 시간 자정 이후 아래 SQL을 실행하도록 등록하세요. [Supabase Cron 안내](https://supabase.com/docs/guides/cron)
 
    ```sql
    delete from fridge_private.member_usage
@@ -41,17 +42,17 @@ npm test
 
 ## 소셜 로그인 설정
 
-`APP_ORIGIN`에는 사용자가 실제로 접속할 고정 주소를 입력하세요. 예시는 운영 `https://fridge.example.com`, 로컬 `http://localhost:3000`이에요. 끝에 슬래시를 붙이지 마세요. 로컬 콜백을 등록했다면 브라우저도 `localhost`로 접속하세요. Supabase 프로젝트 URL은 데이터베이스 설정에만 쓰여요.
+`APP_ORIGIN`에는 사용자가 접속할 고정 주소를 입력하세요. 운영 주소는 GitHub에 등록되고 냉털이 응답하는 `https://fridge-app-orpin.vercel.app`이에요. 로컬 콜백을 등록했다면 브라우저도 `http://localhost:3000`으로 접속하세요. `APP_ORIGIN` 끝의 슬래시는 빼세요. [냉털 GitHub 저장소](https://github.com/dorapia/fridge-app)
 
 | 제공자 | 운영 콜백 | 로컬 콜백 | 사용 권한 |
 | --- | --- | --- | --- |
-| Google | `https://fridge.example.com/auth/callback/google` | `http://localhost:3000/auth/callback/google` | `openid email profile` |
-| 카카오 | `https://fridge.example.com/auth/callback/kakao` | `http://localhost:3000/auth/callback/kakao` | `profile_nickname` |
-| 네이버 | `https://fridge.example.com/auth/callback/naver` | `http://localhost:3000/auth/callback/naver` | 콘솔의 회원이름 대신 **별명** 제공 항목. OAuth의 `scope` 값은 비워요. |
+| Google | `https://fridge-app-orpin.vercel.app/auth/callback/google` | `http://localhost:3000/auth/callback/google` | `openid email profile` |
+| 카카오 | `https://fridge-app-orpin.vercel.app/auth/callback/kakao` | `http://localhost:3000/auth/callback/kakao` | `profile_nickname` |
+| 네이버 | `https://fridge-app-orpin.vercel.app/auth/callback/naver` | `http://localhost:3000/auth/callback/naver` | 콘솔에서 **별명** 설정. OAuth의 `scope` 값은 비워요. |
 
-- **Google**에서 OAuth 클라이언트를 **웹 애플리케이션**으로 만들고 승인된 리디렉션 URI에 콜백을 입력하세요. 외부 앱의 Testing은 대체로 등록된 테스터 100명까지이며, 이 앱처럼 기본 로그인 범위만 쓰는 경우 Google의 예외가 적용돼요. Workspace 정책과 브랜드 또는 검증 요건은 프로젝트에서 확인하세요. [Google 웹 서버 OAuth](https://developers.google.com/identity/protocols/oauth2/web-server) · [Google 사용자 유형과 테스트 제한](https://support.google.com/cloud/answer/15549945)
-- **카카오**에서 카카오 로그인을 활성화하고 리다이렉트 URI를 등록하세요. REST API 키와 활성화된 카카오 로그인 Client Secret을 사용하고, 동의항목에서 닉네임을 설정하세요. 사용자 탈퇴와 관리자 삭제에서 연결 해제를 호출하므로 서버 환경에 서비스 앱 어드민 키도 필요해요. 테스트 앱은 팀원 계정으로만 로그인할 수 있어요. 정식 앱의 권한과 로그인 버튼 표시를 별도로 확인하세요. [카카오 로그인 설정](https://developers.kakao.com/docs/ko/kakaologin/prerequisite) · [카카오 연결 해제](https://developers.kakao.com/docs/ko/kakaologin/rest-api#unlink) · [카카오 테스트 앱 오류](https://developers.kakao.com/docs/en/kakaologin/trouble-shooting)
-- **네이버**에서 네이버 로그인 API를 추가하고 PC 웹 환경의 서비스 URL과 콜백 URL을 등록하세요. 제공 정보는 별명만 사용해요. 검수 전에는 등록된 테스터와 관리자만 로그인할 수 있어요. 공개 전 로고, 버튼, 서비스와 개인정보 안내, 로그인부터 승인까지의 테스트 방법을 포함해 사전 검수를 신청하세요. [네이버 개발 가이드](https://developers.naver.com/docs/login/devguide/devguide.md) · [네이버 사전 검수](https://developers.naver.com/docs/login/verify/verify.md) · [네이버 버튼 가이드](https://developers.naver.com/docs/login/bi/bi.md)
+- **Google**의 Google Auth Platform에서 Branding과 Audience를 설정하세요. 일반 회원을 받으려면 External을 선택하고, Clients에서 **웹 애플리케이션** OAuth 클라이언트를 만들어 승인된 리디렉션 URI에 콜백을 입력하세요. 외부 앱의 Testing은 일반적으로 등록된 테스터 100명까지예요. 이 앱이 사용하는 기본 로그인 범위에는 테스트 사용자 등록과 7일 만료 예외가 적용돼요. Workspace 정책과 브랜드 인증 요건은 프로젝트에서 확인하세요. [Google OpenID Connect](https://developers.google.com/identity/openid-connect/openid-connect) · [Google 사용자 유형과 테스트 제한](https://support.google.com/cloud/answer/15549945)
+- **카카오**에서 카카오 로그인을 활성화하세요. **앱 → 플랫폼 키 → REST API 키**에서 콜백을 등록하고 해당 키와 Client Secret을 사용하세요. **카카오 로그인 → 동의항목**에서 닉네임을 설정하세요. 이 앱은 OAuth와 사용자 정보 조회 API를 사용해요. 사용자 탈퇴와 관리자 삭제에서 연결 해제를 호출하므로 서버 환경에 서비스 앱 어드민 키도 필요해요. 테스트 앱은 초대된 팀원 계정으로만 로그인할 수 있어요. 개인정보 동의항목 추가 권한이나 정식 앱의 검수 조건은 콘솔에서 확인하세요. [카카오 로그인 설정](https://developers.kakao.com/docs/ko/kakaologin/prerequisite) · [카카오 연결 해제](https://developers.kakao.com/docs/ko/kakaologin/rest-api#unlink) · [카카오 테스트 앱 오류](https://developers.kakao.com/docs/en/kakaologin/trouble-shooting)
+- **네이버**에서 애플리케이션에 네이버 로그인 API를 추가하고 PC 웹 환경의 서비스 URL과 콜백 URL을 등록하세요. 제공 정보는 별명만 사용해요. 개발 중에는 앱 등록자와 등록된 관리자·테스터만 로그인할 수 있고, 테스터는 최대 20명이에요. 공개 전 공식 로그인 버튼과 운영자 연락처가 있는 개인정보 안내를 준비하고, 로그인부터 승인과 탈퇴까지의 테스트 방법을 포함해 사전 검수를 신청하세요. [네이버 앱 관리](https://developers.naver.com/docs/common/openapiguide/appconf.md) · [네이버 개발 가이드](https://developers.naver.com/docs/login/devguide/devguide.md) · [네이버 사전 검수](https://developers.naver.com/docs/login/verify/verify.md) · [네이버 버튼 가이드](https://developers.naver.com/docs/login/bi/bi.md)
 
 ## 환경 변수와 Vercel
 
@@ -70,18 +71,22 @@ Vercel 프로젝트의 Framework Preset은 **Express**예요. 설정은 **Settin
 | `AUTH_KAKAO_ADMIN_KEY` | 연결 해제 권한을 가진 카카오 서비스 앱 어드민 키 |
 | `AUTH_NAVER_ID` / `AUTH_NAVER_SECRET` | 네이버 로그인 Client ID와 Client Secret |
 | `ANTHROPIC_API_KEY` | 실제 AI 기능을 사용할 때 필요해요. |
-| `MOCK_AI` | 선택. `1`이면 로그인과 승인은 그대로 적용하고 AI만 예시로 응답해요. |
-| `AI_USER_DAILY_LIMIT` / `AI_GLOBAL_DAILY_LIMIT` | 선택. 양의 정수. 기본 개인 5회와 전체 50회예요. |
+| `MOCK_AI` | 선택. `1`이면 로그인, 승인, AI 이용 중지 설정을 적용하고 예시 응답을 제공해요. 모의 호출은 한도를 적용하거나 사용량에 기록하지 않아요. |
+| `AI_USER_DAILY_LIMIT` / `AI_GLOBAL_DAILY_LIMIT` | 선택. 1~1,000,000의 정수. 일반 이용의 기본 개인 5회와 공유 한도 50회예요. |
 
 두 무작위 값은 `openssl rand -hex 32`를 각각 실행해서 만들어 주세요. 기존 Vercel의 `APP_PASSWORD` 및 `/api/login` 전용 방화벽 규칙은 새 로그인에 사용되지 않아요. OAuth 또는 DB 설정이 없으면 운영 기능은 잠겨요. [Vercel 환경 변수](https://vercel.com/docs/environment-variables)
+
+DB 접속과 제공자 등록을 마친 뒤 운영 환경 변수를 입력하고 새 배포에 반영하세요. 첫 점검은 `MOCK_AI=1`로 진행할 수 있어요. 운영 고정 주소에서 Google 관리자 로그인 → 회원 관리에서 본인 승인 → 카카오·네이버 로그인 및 승인·거절 확인 → 승인된 회원의 저장·탈퇴 확인 순으로 진행하세요. 모의 AI 호출은 사용량을 차감하지 않아요. 공개 검수에 필요한 자료를 제출하고, 실제 AI를 켤 때 `MOCK_AI`를 제거하고 `ANTHROPIC_API_KEY`를 설정하세요.
 
 Vercel의 함수 실행 한도는 `vercel.json`에서 300초로 설정해요. 서버는 먼저 285초에 AI 호출을 중단하며, 기다리는 동안 10초마다 응답 연결을 유지해요. 사진은 함수 요청 본문 한도를 고려해 장당 base64 800,000자 이하로 최대 5장까지 전송해요.
 
 ## 승인과 데이터
 
-- 첫 로그인은 모두 승인 대기예요. 관리자는 설정된 주소를 Google이 검증한 로그인 세션으로 접속하고 **회원 관리**에서 본인과 다른 회원을 승인할 수 있어요. 카카오 또는 네이버에서 받은 같은 이메일은 관리자 권한을 부여하지 않아요.
-- 회원 관리에서 대기·가입 목록과 한국 시간 기준 개인의 오늘 사용량, 서비스 전체의 오늘 및 누적 사용량을 볼 수 있어요. 차단한 회원은 기존 세션으로도 앱을 사용할 수 없어요. 차단 상태를 유지하려면 계정을 삭제하는 대신 차단하세요. 삭제 후 재가입은 승인 대기부터 시작해요.
-- 사진 인식과 식단 생성의 Anthropic API 요청 각각 한 회를 차감해요. 알레르기 검사 재요청과 이미 시작한 뒤 오류·취소된 요청도 사용량에 포함돼요. SDK 자동 재시도와 Anthropic 서버측 모델 대체는 꺼져 있어요. 같은 제공자의 같은 계정으로 탈퇴 당일에 재가입하면 그날의 사용량은 이어져요. 하루 경계는 한국 시간 자정이에요.
+- 첫 로그인은 모두 승인 대기예요. 관리자는 설정된 주소를 Google이 검증한 로그인 세션으로 접속하고 **회원 관리**에서 본인과 다른 회원을 승인할 수 있어요. 회원은 제공자와 제공자가 발급한 고유 ID를 기준으로 식별하고, 이메일이 같아도 계정을 연결하지 않아요.
+- `/admin`에서 회원별 AI 이용을 허용하거나 중지하고, 하루 최대 이용 횟수를 1~1,000,000으로 설정할 수 있어요. 한도 입력란을 비우면 `AI_USER_DAILY_LIMIT`을 따릅니다. AI 이용 중지는 승인·차단과 별도이며 승인된 회원은 저장된 재료와 식단을 계속 볼 수 있어요. 설정 저장 후 다음 AI 시도부터 적용돼요. 목록에는 승인 상태, AI 이용 중지 여부, 적용 한도, 오늘 이용 횟수가 표시돼요.
+- 승인된 회원이 `ADMIN_EMAIL`로 확인된 Google 관리자 세션에서 이용하면 개인 한도와 일반 회원의 공유 한도를 적용받지 않아요. 관리자 호출도 오늘 및 누적 사용량에 별도로 집계되며 일반 회원의 공유 한도에 영향을 주지 않아요. 관리자 세션에도 승인과 AI 이용 허용 설정이 필요해요.
+- 차단한 회원은 기존 세션으로도 앱을 사용할 수 없어요. 차단 상태를 유지하려면 회원 기록을 유지하세요. 삭제 후 재가입은 승인 대기와 기본 AI 설정부터 시작해요.
+- 사진 인식과 식단 생성의 Anthropic API 요청은 각각 한 회로 집계해요. 서버는 알레르기 검사 재요청을 포함해 각 호출 전에 세션, 승인, AI 이용 설정 및 적용 한도를 DB 트랜잭션에서 다시 확인해요. 이미 시작한 뒤 오류·취소된 요청도 사용량에 포함돼요. SDK 자동 재시도와 Anthropic 서버측 모델 대체는 꺼져 있어요. 같은 제공자의 같은 계정으로 탈퇴 당일에 재가입하면 그날의 사용량은 이어져요. 하루 경계는 한국 시간 자정이에요.
 - 재료, 식단 조건, 마지막 식단은 로그인한 계정에 저장해요. 사진은 Anthropic으로 전송하며 냉털에 저장하지 않아요. HEIC가 안 열리면 JPG나 PNG를 사용하세요. [Anthropic 개인정보 안내](https://privacy.anthropic.com/)
 - 알레르기를 쉼표로 구분해 주세요. 앱에서 제외를 요청하고 한 번 더 검사하지만 식재료와 성분표는 직접 확인해야 해요. 유통기한이 지난 재료는 식단 생성에서 제외하고, 물·소금·후추·설탕·식용유는 집에 있다고 가정해요.
 - 카카오와 네이버의 회원 탈퇴 또는 관리자 삭제에는 제공자 연결 해제가 포함돼요. 제공자가 일시적으로 실패하면 삭제 요청을 다시 시도할 수 있어요. 서비스 밖에서 사용자가 직접 연결을 해제할 때의 공급자 웹훅은 이 버전에 없어요. 공개 검수 전 `/privacy`의 운영자 연락처와 실제 보관·처리 정책, 로그인 버튼 표시를 검토하세요.

@@ -4,7 +4,7 @@ import Google from "@auth/core/providers/google";
 import Kakao from "@auth/core/providers/kakao";
 import Naver from "@auth/core/providers/naver";
 import { AppError } from "./errors.js";
-import { createAccounts, createPool, SESSION_SECONDS } from "./accounts.js";
+import { createAccounts, createPool, MAX_AI_DAILY_LIMIT, SESSION_SECONDS } from "./accounts.js";
 
 const names = { google: "Google", kakao: "카카오", naver: "네이버" };
 const loopbacks = ["localhost", "127.0.0.1", "[::1]"];
@@ -160,7 +160,7 @@ export function providerUnlink(credentials, fetchProvider = fetch) {
 
 function limit(raw, fallback) {
   if (raw === undefined || raw === "") return fallback;
-  return /^\d+$/.test(raw) && Number(raw) > 0 && Number(raw) <= 1_000_000 ? Number(raw) : null;
+  return /^\d+$/.test(raw) && Number(raw) > 0 && Number(raw) <= MAX_AI_DAILY_LIMIT ? Number(raw) : null;
 }
 
 export function configureSocial(env, { secure = false } = {}) {

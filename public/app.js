@@ -590,8 +590,45 @@ async function checkStatus() {
 }
 
 const memberDate = new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium", timeZone: "Asia/Seoul" });
-function memberCard(member) {
-  const { id, status, display_name: name, provider, created_at: createdAt, attempts } = member;
+function aiSettingsForm(member, maxUserLimit) {
+  const enabled = el("input", { type: "checkbox", checked: member.ai_enabled });
+  const limit = el("input", {
+    type: "number", min: 1, max: maxUserLimit, step: 1, placeholder: "기본값",
+    value: member.ai_daily_limit ?? "",
+  });
+  const button = el("button", { type: "submit", textContent: "AI 설정 저장" });
+  return el("form", {
+    className: "member-ai-settings",
+    onsubmit: async (event) => {
+      event.preventDefault();
+      button.disabled = true;
+      try {
+        await postJson(`/api/admin/members/${member.id}/ai`, {
+          enabled: enabled.checked,
+          dailyLimit: limit.value === "" ? null : limit.valueAsNumber,
+        });
+        showAccountError();
+        await loadAdmin();
+      } catch (error) {
+        if ([401, 403, 409].includes(error.status)) await refreshStatus();
+        showAccountError(error.message);
+      } finally {
+        button.disabled = false;
+      }
+    },
+  },
+  el("label", { className: "member-ai-access" }, enabled, "AI 이용 허용"),
+  el("label", {}, member.effective_daily_limit === null ? "일반 세션 하루 한도 (비우면 기본값)" : "하루 한도 (비우면 기본값)", limit),
+  button);
+}
+
+function memberCard(member, maxUserLimit) {
+  const { id, status, display_name: name, provider, created_at: createdAt, attempts, admin_attempts: adminAttempts,
+    ai_enabled: aiEnabled, ai_daily_limit: dailyLimit, effective_daily_limit: effectiveLimit } = member;
+  const limitLabel = effectiveLimit === null
+    ? "관리자 세션 무제한"
+    : `하루 ${effectiveLimit}회 (${dailyLimit === null ? "기본값" : "개별 설정"})`;
+  const usage = adminAttempts ? `일반 ${attempts}회 · 관리자 ${adminAttempts}회` : `${attempts}회`;
   const actions = [];
   if (status === "pending") actions.push(["approve", "승인"]);
   if (status === "blocked" || status === "rejected") actions.push(["approve", "재승인"]);
@@ -602,7 +639,9 @@ function memberCard(member) {
   }
   return el("li", {},
     el("strong", { textContent: name }),
-    el("p", { textContent: `${providerNames[provider]} · ${memberDate.format(new Date(createdAt))} 가입 · ${statusLabels[status]} · 오늘 ${attempts}회` }),
+    el("p", { textContent: `${providerNames[provider]} · ${memberDate.format(new Date(createdAt))} 가입 · ${statusLabels[status]}` }),
+    el("p", { textContent: `AI 이용 ${aiEnabled ? "허용" : "중지"} · ${limitLabel} · 오늘 ${usage}` }),
+    aiSettingsForm(member, maxUserLimit),
     el("div", { className: "row" }, ...actions.map(([action, label]) => el("button", {
       type: "button",
       textContent: label,
@@ -627,9 +666,10 @@ function memberCard(member) {
 
 async function loadAdmin() {
   const data = await requestJson("/api/admin", { headers: accountHeaders() });
-  $("#usage-totals").textContent = `AI 사용량 (한국 시간) · 오늘 ${data.totals.today}/${data.globalLimit}회 · 누적 ${data.totals.lifetime}회 · 개인 하루 ${data.userLimit}회`;
+  $("#usage-totals").textContent = `AI 사용량 (한국 시간) · 일반 오늘 ${data.totals.today}/${data.globalLimit}회, 누적 ${data.totals.lifetime}회 · 관리자 오늘 ${data.totals.adminToday}회, 누적 ${data.totals.adminLifetime}회 · 기본 하루 한도 ${data.userLimit}회`;
   for (const [selector, pending] of [["#pending-members", true], ["#other-members", false]]) {
-    const cards = data.members.filter((member) => (member.status === "pending") === pending).map(memberCard);
+    const cards = data.members.filter((member) => (member.status === "pending") === pending)
+      .map((member) => memberCard(member, data.maxUserLimit));
     $(selector).replaceChildren(...(cards.length ? cards : [el("li", { textContent: "해당 회원이 없어요." })]));
   }
 }

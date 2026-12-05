@@ -3,6 +3,7 @@ import pg from "pg";
 import { AppError } from "./errors.js";
 
 export const SESSION_SECONDS = 60 * 60 * 24 * 7;
+export const MAX_AI_DAILY_LIMIT = 1_000_000;
 const today = "(statement_timestamp() at time zone 'Asia/Seoul')::date";
 
 export function createPool(connectionString, ssl) {
@@ -109,26 +110,41 @@ export function createAccounts(db, identitySecret, { userLimit, globalLimit, unl
       if (!result.rowCount) throw new AppError(403, "승인된 계정만 이용할 수 있어요.");
     },
 
-    async reserve(memberId) {
-      const { result } = await one("select fridge_private.reserve_attempt($1, $2, $3) as result", [memberId, userLimit, globalLimit]);
+    async reserve({ id, sessionId, admin }, mock) {
+      const { result } = await one("select fridge_private.reserve_ai_attempt($1, $2, $3, $4, $5, $6) as result",
+        [id, sessionId, userLimit, globalLimit, admin === true, mock === true]);
       if (result === "member") throw new AppError(429, "오늘 내 AI 이용 한도에 도달했어요. 한국 시간 자정에 초기화돼요.");
       if (result === "global") throw new AppError(429, "오늘 냉털 전체 AI 이용 한도에 도달했어요. 한국 시간 자정에 초기화돼요.");
+      if (result === "suspended") throw new AppError(403, "이 계정의 AI 이용이 중지되어 있어요.");
       if (result !== "ok") throw new AppError(403, "승인된 계정만 이용할 수 있어요.");
     },
 
-    async adminList() {
-      const members = await query(`
-        select m.id, m.provider, m.display_name, m.status, m.created_at, coalesce(u.attempts, 0) as attempts
-        from fridge_private.members m
-        left join fridge_private.member_usage u on u.identity_key = m.identity_key and u.day = ${today}
-        order by m.created_at desc
-      `);
-      const totals = await one(`
-        select coalesce(sum(attempts) filter (where day = ${today}), 0)::int as today,
-               coalesce(sum(attempts), 0) as lifetime
-        from fridge_private.global_usage
-      `);
-      return { members: members.rows, totals, userLimit, globalLimit };
+    async adminList(adminId) {
+      const { members, totals } = await one(`
+        with members as (
+          select m.id, m.provider, m.display_name, m.status, m.created_at, m.ai_enabled, m.ai_daily_limit,
+                 coalesce(u.attempts, 0) as attempts, coalesce(u.admin_attempts, 0) as admin_attempts,
+                 case when m.id = $1 then null else coalesce(m.ai_daily_limit, $2) end as effective_daily_limit
+          from fridge_private.members m
+          left join fridge_private.member_usage u on u.identity_key = m.identity_key and u.day = ${today}
+        ), totals as (
+          select coalesce(sum(attempts) filter (where day = ${today}), 0)::int as today,
+                 coalesce(sum(attempts), 0) as lifetime,
+                 coalesce(sum(admin_attempts) filter (where day = ${today}), 0) as "adminToday",
+                 coalesce(sum(admin_attempts), 0) as "adminLifetime"
+          from fridge_private.global_usage
+        )
+        select (select coalesce(json_agg(members order by created_at desc), '[]') from members) as members,
+               (select row_to_json(totals) from totals) as totals
+      `, [adminId, userLimit]);
+      return { members, totals, userLimit, globalLimit, maxUserLimit: MAX_AI_DAILY_LIMIT };
+    },
+
+    async changeAiSettings(id, { enabled, dailyLimit }) {
+      const changed = await query(`
+        update fridge_private.members set ai_enabled = $2, ai_daily_limit = $3 where id = $1
+      `, [id, enabled, dailyLimit]);
+      if (!changed.rowCount) throw new AppError(409, "회원 상태가 바뀌었어요. 목록을 다시 확인해 주세요.");
     },
 
     async changeStatus(id, action) {

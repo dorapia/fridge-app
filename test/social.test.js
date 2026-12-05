@@ -14,11 +14,17 @@ const credentials = Object.fromEntries(providers.map((p) => [p, { clientId: "tes
 const originGoogle = "https://accounts.google.com";
 const adminEmail = "admin@example.test";
 const secret = "test-only-auth-secret".repeat(3);
+const photos = {
+  images: [{ mediaType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR64AAAAASUVORK5CYII=" }],
+};
+const baseMigration = new URL("../supabase/migrations/20261204000000_fridge_social.sql", import.meta.url);
+const aiMigration = new URL("../supabase/migrations/20261205050000_fridge_ai_controls.sql", import.meta.url);
 
-async function fixture(t) {
+async function fixture(t, { mock = false, globalLimit = 3 } = {}) {
   const db = new PGlite();
   t.after(() => db.close());
-  await db.exec(await readFile(new URL("../supabase/migrations/20261204000000_fridge_social.sql", import.meta.url), "utf8"));
+  await db.exec(await readFile(baseMigration, "utf8"));
+  await db.exec(await readFile(aiMigration, "utf8"));
   let unlinkBlocked = false;
   const unlinks = [];
   const unlink = providerUnlink({ ...credentials, kakao: { adminKey: "test-admin-key" } }, async (url, request) => {
@@ -28,7 +34,7 @@ async function fixture(t) {
     else assert.equal(request.body.get("token"), "naver-refresh");
     return new Response(null);
   });
-  const accounts = createAccounts(db, "test-only-identity-secret", { userLimit: 2, globalLimit: 3, unlink });
+  const accounts = createAccounts(db, "test-only-identity-secret", { userLimit: 2, globalLimit, unlink });
   const codes = new Map();
   function json(data) { return Response.json(data); }
   const b64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -56,7 +62,7 @@ async function fixture(t) {
         assert.ok(options.body.get("code_verifier"));
         const iat = Math.floor(Date.now() / 1000);
         tokens.id_token = b64({ alg: "RS256" }) + "." + b64({
-          iss: originGoogle, aud: "test-google", sub: code, iat, exp: iat + 3600,
+          iss: originGoogle, aud: "test-google", sub: code === "same-unverified" ? "verified" : code, iat, exp: iat + 3600,
           nonce: start.searchParams.get("nonce"), name: "관리자", email: adminEmail, email_verified: code === "verified",
         }) + ".dGVzdA";
       }
@@ -69,6 +75,7 @@ async function fixture(t) {
 
   let app;
   let calls = 0;
+  let afterAttempt;
   const server = http.createServer((req, res) => app(req, res));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -87,9 +94,12 @@ async function fixture(t) {
       })),
       notes: "",
     };
-    return { finalMessage: async () => ({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(payload) }] }) };
+    return { finalMessage: async () => {
+      await afterAttempt?.();
+      return { stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(payload) }] };
+    } };
   };
-  app = createApp({ social: { auth, accounts }, client: { beta: { messages: { stream } } } });
+  app = createApp({ social: { auth, accounts }, mock, client: { beta: { messages: { stream } } } });
 
   function browser() {
     const jar = new Map();
@@ -127,11 +137,15 @@ async function fixture(t) {
       },
     };
   }
-  return { browser, accounts, db, calls: () => calls, unlinks, failUnlink: () => { unlinkBlocked = true; } };
+  return {
+    browser, accounts, db, calls: () => calls, unlinks,
+    failUnlink: () => { unlinkBlocked = true; },
+    onAttempt: (callback) => { afterAttempt = callback; },
+  };
 }
 
 test("OAuth callbacks, current approval, account isolation and session revocation", async (t) => {
-  const { browser, db, unlinks, failUnlink } = await fixture(t);
+  const { browser, db, unlinks, failUnlink, calls } = await fixture(t);
   const admin = browser();
   const kakao = browser();
   const naver = browser();
@@ -152,9 +166,12 @@ test("OAuth callbacks, current approval, account isolation and session revocatio
   });
   assert.equal((await kakao.request("/api/admin", { accountId: first.accountId })).status, 403);
   assert.equal((await kakao.request("/api/state", { accountId: first.accountId })).status, 403);
+  const recognize = (member, id) => member.request("/api/recognize", { method: "POST", body: photos, accountId: id });
+  assert.equal((await recognize(kakao, first.accountId)).status, 403);
   assert.equal((await approve(first.accountId)).status, 200);
   assert.equal((await approve(second.accountId, "reject")).status, 200);
   assert.equal((await naver.request("/api/state", { accountId: second.accountId })).status, 403);
+  assert.equal((await recognize(naver, second.accountId)).status, 403);
   assert.equal((await approve(second.accountId)).status, 200);
   const draft = { ingredients: [{ name: "두부" }], conditions: { allergies: "땅콩" }, images: ["ignored"], plan: { injected: true } };
   const save = { method: "POST", body: draft, accountId: first.accountId };
@@ -168,6 +185,8 @@ test("OAuth callbacks, current approval, account isolation and session revocatio
   assert.deepEqual(await (await naver.request("/api/state", { accountId: second.accountId })).json(), { plan: null });
   assert.equal((await approve(first.accountId, "block")).status, 200);
   assert.equal((await kakao.request("/api/state", { accountId: first.accountId })).status, 403);
+  assert.equal((await recognize(kakao, first.accountId)).status, 403);
+  assert.equal(calls(), 0);
   assert.equal((await approve(first.accountId)).status, 200);
   const otherSession = browser();
   assert.equal((await otherSession.signin("kakao", "kakao-other")).accountId, first.accountId);
@@ -210,14 +229,163 @@ test("quota uses real Postgres SQL for attempts, retry, totals, concurrent calls
   await accounts.remove(user.accountId);
   const renewed = await kakao.signin("kakao", "kakao-again");
   await accounts.changeStatus(renewed.accountId, "approve");
-  await assert.rejects(accounts.reserve(renewed.accountId), /개인|내 AI/);
+  const renewedResponse = await kakao.request("/api/recognize", {
+    method: "POST", body: photos, accountId: renewed.accountId,
+  });
+  assert.equal(renewedResponse.status, 429);
+  assert.match((await renewedResponse.json()).error, /내 AI/);
   const naver = browser();
   const other = await naver.signin("naver", "naver");
   await accounts.changeStatus(other.accountId, "approve");
-  const outcomes = await Promise.allSettled(Array.from({ length: 6 }, () => accounts.reserve(other.accountId)));
-  assert.equal(outcomes.filter(({ status }) => status === "fulfilled").length, 1);
-  assert.deepEqual((await accounts.adminList()).totals, { today: 3, lifetime: 3 });
+  const request = () => naver.request("/api/recognize", { method: "POST", body: photos, accountId: other.accountId });
+  const outcomes = await Promise.all(Array.from({ length: 6 }, request));
+  assert.equal(outcomes.filter(({ status }) => status === 200).length, 1);
+  assert.equal(outcomes.filter(({ status }) => status === 429).length, 5);
+  for (const response of outcomes) {
+    const body = await response.json();
+    if (response.ok) assert.deepEqual(body, { ingredients: [] });
+    else assert.match(body.error, /전체 AI/);
+  }
+  assert.deepEqual((await accounts.adminList()).totals, { today: 3, lifetime: 3, adminToday: 0, adminLifetime: 0 });
+  assert.equal(calls(), 3);
+});
+
+test("AI settings and independently metered administrator access require the verified session", async (t) => {
+  const { browser, accounts, calls } = await fixture(t);
+  const admin = browser();
+  const sameGoogleIdentity = browser();
+  const kakao = browser();
+  const owner = await admin.signin("google", "verified");
+  const unverified = await sameGoogleIdentity.signin("google", "same-unverified");
+  const user = await kakao.signin("kakao", "kakao");
+  assert.equal(unverified.accountId, owner.accountId);
+  assert.equal(unverified.admin, false);
+  const settings = (id, body, actor = admin, accountId = owner.accountId) => actor.request(`/api/admin/members/${id}/ai`, {
+    method: "POST", body, accountId,
+  });
+  const recognize = (actor, accountId) => actor.request("/api/recognize", {
+    method: "POST", body: { ...photos, admin: true, dailyLimit: 0 }, accountId,
+  });
+  const list = async () => (await admin.request("/api/admin", { accountId: owner.accountId })).json();
+  assert.equal((await recognize(admin, owner.accountId)).status, 403);
+  await accounts.changeStatus(owner.accountId, "approve");
+  await accounts.changeStatus(user.accountId, "approve");
+  assert.equal((await settings(user.accountId, { enabled: false, dailyLimit: null }, sameGoogleIdentity)).status, 403);
+  assert.equal((await settings(user.accountId, { enabled: false, dailyLimit: null }, kakao, user.accountId)).status, 403);
+  for (const dailyLimit of [undefined, false, "1", 0, -1, 1.5, 1_000_001]) {
+    assert.equal((await settings(user.accountId, { enabled: true, dailyLimit })).status, 400);
+  }
+  assert.equal((await settings(user.accountId, { enabled: "false", dailyLimit: 1 })).status, 400);
+  assert.equal((await settings(owner.accountId, { enabled: true, dailyLimit: 1 })).status, 200);
+  assert.equal((await settings(user.accountId, { enabled: true, dailyLimit: 1 })).status, 200);
+  assert.equal((await recognize(admin, owner.accountId)).status, 200);
+  assert.equal((await recognize(kakao, user.accountId)).status, 200);
+  assert.equal((await recognize(kakao, user.accountId)).status, 429);
+  assert.equal((await recognize(sameGoogleIdentity, owner.accountId)).status, 200);
+  assert.equal((await recognize(sameGoogleIdentity, owner.accountId)).status, 429);
+  assert.equal((await settings(user.accountId, { enabled: false, dailyLimit: null })).status, 200);
+  const suspended = await recognize(kakao, user.accountId);
+  assert.equal(suspended.status, 403);
+  assert.match((await suspended.json()).error, /중지/);
+  assert.equal((await kakao.request("/api/state", { accountId: user.accountId })).status, 200);
+  const { members } = await list();
+  const rowFor = (id) => members.find((member) => member.id === id);
+  assert.deepEqual([rowFor(user.accountId).status, rowFor(user.accountId).ai_enabled, rowFor(user.accountId).effective_daily_limit],
+    ["approved", false, 2]);
+  assert.equal(rowFor(owner.accountId).effective_daily_limit, null);
+  await accounts.changeStatus(user.accountId, "block");
+  await accounts.changeStatus(user.accountId, "approve");
+  assert.equal((await recognize(kakao, user.accountId)).status, 403);
+  assert.equal((await settings(user.accountId, { enabled: true, dailyLimit: null })).status, 200);
+  assert.equal((await recognize(kakao, user.accountId)).status, 200);
+  assert.equal((await recognize(kakao, user.accountId)).status, 429);
+  const adminPlan = await admin.request("/api/plan", {
+    method: "POST", accountId: owner.accountId,
+    body: {
+      startDate: localDay(new Date()), ingredients: [{ name: "두부" }],
+      conditions: { days: 1, mealsPerDay: 1, allergies: "땅콩" },
+    },
+  });
+  assert.equal(adminPlan.status, 200);
+  assert.equal((await adminPlan.json()).days[0].meals[0].name, "두부조림");
+  assert.equal((await recognize(admin, owner.accountId)).status, 200);
+  assert.equal((await recognize(admin, owner.accountId)).status, 200);
+  const exhausted = await list();
+  assert.deepEqual(exhausted.totals, { today: 3, lifetime: 3, adminToday: 5, adminLifetime: 5 });
+  const adminRow = exhausted.members.find(({ id }) => id === owner.accountId);
+  assert.deepEqual([adminRow.attempts, adminRow.admin_attempts], [1, 5]);
+  assert.equal(calls(), 8);
+});
+
+test("allergy retries apply changed AI settings, approval and session validity", async (t) => {
+  const { browser, accounts, calls, onAttempt } = await fixture(t, { globalLimit: 10 });
+  const plan = {
+    startDate: localDay(new Date()), ingredients: [{ name: "두부" }],
+    conditions: { days: 1, mealsPerDay: 1, allergies: "땅콩" },
+  };
+  const changes = [
+    [403, /중지/, (id) => accounts.changeAiSettings(id, { enabled: false, dailyLimit: null })],
+    [429, /내 AI/, (id) => accounts.changeAiSettings(id, { enabled: true, dailyLimit: 1 })],
+    [403, /승인/, (id) => accounts.changeStatus(id, "block")],
+    [403, /승인/, (id, user) => user.request("/api/logout", { method: "POST", body: {}, accountId: id })],
+  ];
+  for (const [index, [status, message, change]] of changes.entries()) {
+    const user = browser();
+    const { accountId } = await user.signin("google", `retry-${index}`);
+    await accounts.changeStatus(accountId, "approve");
+    onAttempt(() => change(accountId, user));
+    const response = await user.request("/api/plan", { method: "POST", body: plan, accountId });
+    assert.equal(response.status, status);
+    assert.match((await response.json()).error, message);
+    assert.equal(calls(), index + 1);
+  }
+});
+
+test("mock mode checks AI access without counting or capping attempts", async (t) => {
+  const { browser, accounts, calls } = await fixture(t, { mock: true });
+  const user = browser();
+  const { accountId } = await user.signin("kakao", "kakao");
+  const recognize = () => user.request("/api/recognize", { method: "POST", body: photos, accountId });
+  await accounts.changeStatus(accountId, "approve");
+  await accounts.changeAiSettings(accountId, { enabled: false, dailyLimit: 1 });
+  assert.equal((await recognize()).status, 403);
+  await accounts.changeAiSettings(accountId, { enabled: true, dailyLimit: 1 });
+  assert.equal((await recognize()).status, 200);
+  assert.equal((await recognize()).status, 200);
   assert.equal(calls(), 2);
+  assert.deepEqual((await accounts.adminList()).totals, { today: 0, lifetime: 0, adminToday: 0, adminLifetime: 0 });
+});
+
+test("additive migration preserves existing usage and grants the invoker function only to the app role", async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(await readFile(baseMigration, "utf8"));
+  await db.exec(`
+    create role fridge_app login;
+    create role other_role;
+    grant usage on schema fridge_private to fridge_app, other_role;
+    grant select, insert, update, delete on fridge_private.members, fridge_private.sessions to fridge_app;
+    grant select, insert, update on fridge_private.global_usage to fridge_app;
+    grant select, insert, update, delete on fridge_private.member_usage to fridge_app;
+  `);
+  const accounts = createAccounts(db, "test-only-identity-secret", { userLimit: 3, globalLimit: 4 });
+  const sessionId = await accounts.register({ provider: "google", subject: "original", name: "Original" });
+  const { id } = await accounts.member(sessionId);
+  await accounts.changeStatus(id, "approve");
+  await db.query("select fridge_private.reserve_attempt($1, 3, 4)", [id]);
+  await db.exec(await readFile(aiMigration, "utf8"));
+  await db.exec("set role other_role");
+  await assert.rejects(db.query("select fridge_private.reserve_ai_attempt($1, $2, 3, 4, true, false)", [id, sessionId]),
+    /permission denied for function/);
+  await db.exec("set role fridge_app");
+  const data = await accounts.adminList(null);
+  const [member] = data.members;
+  assert.deepEqual([member.ai_enabled, member.ai_daily_limit, member.effective_daily_limit, member.attempts], [true, null, 3, 1]);
+  assert.deepEqual(data.totals, { today: 1, lifetime: 1, adminToday: 0, adminLifetime: 0 });
+  await accounts.changeAiSettings(id, { enabled: true, dailyLimit: 1 });
+  await assert.rejects(accounts.reserve({ id, sessionId, admin: false }), /내 AI/);
+  await accounts.reserve({ id, sessionId, admin: true });
+  assert.deepEqual((await accounts.adminList(null)).totals, { today: 1, lifetime: 1, adminToday: 1, adminLifetime: 1 });
 });
 
 test("incomplete config and online deployments cannot use offline bypass", async (t) => {

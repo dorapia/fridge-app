@@ -92,3 +92,8 @@ label input, label textarea { margin-top: 4px; font-weight: 400; }
 .member-list { list-style: none; padding: 0; }
 .member-list li { border-bottom: 1px solid var(--line, #ddd); padding: 12px 0; }
 .member-list li p { margin: 4px 0 8px; }
+.member-ai-settings { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; margin: 8px 0; }
+.member-ai-settings label { margin-top: 0; }
+.member-ai-access { display: flex; align-items: center; gap: 6px; min-height: 44px; }
+.member-ai-access input { width: 20px; height: 20px; min-height: 0; margin: 0; }
+.member-ai-settings input[type="number"] { display: block; max-width: 12rem; }

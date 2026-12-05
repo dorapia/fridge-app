@@ -3,12 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
+import { MAX_AI_DAILY_LIMIT } from "./accounts.js";
 import { createPlan, recognizeIngredients } from "./claude.js";
 import { AppError, toAppError } from "./errors.js";
 import { SECURITY_HEADERS } from "./headers.js";
 import { LIMITS, validateDraft, validatePlanRequest, validateRecognizeRequest } from "./validate.js";
 
 const publicDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public");
+const memberIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 // DNS 리바인딩 방지: 알고 있는 호스트 이름으로 온 요청만 받아요.
 function isAllowedHost(hostHeader, allowLan) {
@@ -140,11 +142,21 @@ export function createApp({
     next();
   });
 
-  app.get("/api/admin", async (_req, res) => res.json(await accounts.adminList()));
+  app.get("/api/admin", async (req, res) => res.json(await accounts.adminList(req.member.id)));
+  app.post("/api/admin/members/:id/ai", express.json({ limit: "2kb" }), async (req, res) => {
+    const { id } = req.params;
+    const { enabled, dailyLimit } = req.body ?? {};
+    if (!memberIdPattern.test(id) || typeof enabled !== "boolean" ||
+        (dailyLimit !== null && (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > MAX_AI_DAILY_LIMIT))) {
+      throw new AppError(400, "AI 이용 여부와 하루 한도를 확인해 주세요.");
+    }
+    await accounts.changeAiSettings(id, { enabled, dailyLimit });
+    res.json({ ok: true });
+  });
   app.post("/api/admin/members/:id", express.json({ limit: "2kb" }), async (req, res) => {
     const { id } = req.params;
     const { action } = req.body ?? {};
-    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ||
+    if (!memberIdPattern.test(id) ||
         !["approve", "reject", "block", "delete"].includes(action)) throw new AppError(400, "요청이 올바르지 않아요.");
     if (id.toLowerCase() === req.member.id && action !== "approve") throw new AppError(400, "내 계정은 회원 관리 화면에서 변경할 수 없어요.");
     if (action === "delete") await accounts.remove(id);
@@ -169,7 +181,7 @@ export function createApp({
     res.json({ ok: true });
   });
 
-  const attempt = (req) => req.member && !mock ? () => accounts.reserve(req.member.id) : undefined;
+  const attempt = (req) => req.member ? () => accounts.reserve(req.member, mock) : undefined;
 
   const requireClient = (_req, _res, next) => {
     if (!client) {
