@@ -226,8 +226,8 @@ export function dayKcal(day) {
   return day.meals.reduce((sum, meal) => sum + meal.kcal, 0);
 }
 
-export function todayConditions({ allergies, dislikes }) {
-  return { ...DEFAULT_CONDITIONS, allergies, dislikes, days: 1, mealsPerDay: 1 };
+export function todayConditions({ allergies, dislikes, notes }) {
+  return { ...DEFAULT_CONDITIONS, allergies, dislikes, notes, days: 1, mealsPerDay: 1 };
 }
 
 const words = (text) => String(text ?? "").split(/[,，、/;·\n]+/).map((word) => word.trim()).filter(Boolean);

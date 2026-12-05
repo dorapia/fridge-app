@@ -127,6 +127,8 @@ ol li { margin-bottom: 8px; }
 .checked .check span:first-of-type { text-decoration: line-through; color: var(--muted); }
 #share-text { margin-top: 14px; }
 
+label.request { margin-top: 22px; }
+.request + .sub { margin: 6px 0 0; }
 .menu { display: flex; flex-direction: column; padding-block: 8px; }
 .menu > * { display: flex; justify-content: space-between; align-items: center; min-height: 48px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text); text-decoration: none; text-align: left; }
 .menu > *::after { content: "›"; color: var(--muted); }

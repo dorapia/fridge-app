@@ -399,6 +399,7 @@ function ingredientCard(item) {
 
 function renderFridge() {
   $("#today").textContent = formatDay(localDay(), "");
+  $("#today-request").value = state.conditions.notes ?? "";
   $("#suggested").replaceChildren(...[suggestionCard()].filter(Boolean));
   $("#ingredient-list").replaceChildren(...sortByExpiry(state.ingredients).map(ingredientCard));
   renderFridgeStatus();
@@ -435,6 +436,7 @@ const myForm = $("#my-form");
 function fillConditions() {
   for (const key of Object.keys(DEFAULT_CONDITIONS)) form.elements[key].value = state.conditions[key] ?? "";
   for (const key of ["allergies", "dislikes"]) myForm.elements[key].value = state.conditions[key] ?? "";
+  $("#today-request").value = state.conditions.notes ?? "";
 }
 
 function readConditions() {
@@ -455,10 +457,12 @@ function loadingInfo(conditions) {
   const line = (label, text, kind) => el("div", { className: "line" },
     el("span", { textContent: label }), el("span", { className: `chip ${kind}`, textContent: text }));
   const first = soonest().map((item) => item.name);
+  const request = conditions.notes.trim();
   return [
     conditions.allergies.trim() && line("알레르기 제외", conditions.allergies.trim(), "expired"),
     conditions.dislikes.trim() && line("싫어하는 음식", conditions.dislikes.trim(), ""),
     first.length > 0 && line("먼저 사용", first.slice(0, 3).join(", "), "soon"),
+    request && note("muted", `요청: ${request}`),
   ].filter(Boolean);
 }
 
@@ -949,6 +953,11 @@ myForm.oninput = () => {
 };
 myForm.onsubmit = (event) => event.preventDefault();
 $("#today-meal").onclick = generateToday;
+// 조건 화면의 '추가 요청'과 같은 저장값이에요.
+$("#today-request").oninput = (event) => {
+  state.conditions = { ...state.conditions, notes: event.target.value };
+  save();
+};
 $("#share-list").onclick = shareList;
 $("#copy-list").onclick = copyList;
 $("#show-sample").onclick = () => {

@@ -51,7 +51,8 @@ export function validateRecognizeRequest(body) {
 function text(value, max, label) {
   if (value === undefined || value === null) return "";
   if (typeof value !== "string") throw bad(`${label} 형식이 올바르지 않아요.`);
-  const trimmed = value.replace(/\s+/g, " ").trim();
+  // 눈에 보이지 않는 제어 문자는 버려요. (NUL 은 DB 에 저장할 수도 없어요)
+  const trimmed = value.replace(/[\u0000-\u0008\u000e-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim();
   if (trimmed.length > max) throw bad(`${label}은(는) ${max}자까지 입력할 수 있어요.`);
   return trimmed;
 }
